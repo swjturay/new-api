@@ -62,6 +62,7 @@ const (
 	MsgRelayResponseRejected             = "relay.response_rejected"
 	MsgRelayResponseNotFound             = "relay.response_not_found"
 	MsgRelayResponseChannelUnavailable   = "relay.response_channel_unavailable"
+	MsgRelayDuplicatePreviousResponseID  = "relay.duplicate_previous_response_id"
 	MsgRelayResponseBindingUnavailable   = "relay.response_binding_unavailable"
 	MsgRelayResponsesEndedBeforeOutput   = "relay.responses_ended_before_output"
 	MsgRelayResponsesStreamFailed        = "relay.responses_stream_failed"

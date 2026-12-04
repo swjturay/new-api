@@ -346,6 +346,7 @@ func TestResponsesPreludeErrorHandling(t *testing.T) {
 		{`{"error":{"message":"Our servers are overloaded"}}`, 503, true},
 		{`{"type":"response.failed","response":{"error":{"message":"Too many concurrent requests"}}}`, 503, true},
 		{`{"type":"response.error","error":{"type":"server_error","message":"Server capacity exhausted; try again later"}}`, 503, true},
+		{`{"type":"response.done","response":{"status":"failed","error":{"code":"slow_down"}}}`, 503, true},
 		{`{"type":"error","code":"slow_down"}`, 503, true},
 		{`{"type":"error","error":{"type":"overloaded_error"}}`, 503, true},
 		{`{"type":"error","error":{"code":"server_is_overloaded"}}`, 503, true},
@@ -392,4 +393,40 @@ func TestResponsesPreludeErrorHandling(t *testing.T) {
 			assert.Empty(t, w.Body.String())
 		})
 	}
+}
+
+func TestResponsesCompatibilityFramesHaveWireDelimiters(t *testing.T) {
+	frames := []string{`data: {"type":"response.created","response":{"id":"resp_1"}}`, `data: {"type":"response.output_text.delta","delta":"one"}`, `data: {"type":"response.completed","response":{"status":"completed"}}`}
+	c, w, resp, info := newResponsesChatTestContext(t, strings.Join(frames, "\n"), true)
+	_, err := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	assert.Equal(t, strings.Join(frames, "\n\n")+"\n\n", w.Body.String())
+}
+
+func TestBufferedResponsesConvertersReturnFailures(t *testing.T) {
+	t.Run("error envelope on HTTP 200", func(t *testing.T) {
+		c, w, resp, info := newResponsesChatTestContext(t, `data: {"error":{"code":"rate_limit_exceeded","message":"quota exhausted"}}`+"\n\n", false)
+		info.RelayFormat = types.RelayFormatOpenAIResponses
+		info.UpstreamIsStream = true
+		_, err := OaiChatToResponsesStreamHandler(c, info, resp)
+		require.NotNil(t, err)
+		assert.Equal(t, http.StatusTooManyRequests, err.StatusCode)
+		assert.Empty(t, w.Body.String())
+	})
+	t.Run("timeout after partial output", func(t *testing.T) {
+		old := constant.StreamingTimeout
+		constant.StreamingTimeout = 1
+		t.Cleanup(func() { constant.StreamingTimeout = old })
+		c, w, resp, info := newResponsesChatTestContext(t, "", false)
+		r, writer := io.Pipe()
+		defer writer.Close()
+		resp.Body = r
+		go func() {
+			_, _ = io.WriteString(writer, `data: {"type":"response.output_text.delta","delta":"partial"}`+"\n\n")
+		}()
+		_, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+		require.NotNil(t, err)
+		assert.Equal(t, http.StatusGatewayTimeout, err.StatusCode)
+		assert.Empty(t, w.Body.String())
+	})
 }

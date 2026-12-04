@@ -351,6 +351,7 @@ func migrateDB() error {
 		&LoginEncryptionKey{},
 		&Redemption{},
 		&Ability{},
+		&ResponseBinding{},
 		&Log{},
 		&Midjourney{},
 		&TopUp{},

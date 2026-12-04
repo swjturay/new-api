@@ -165,12 +165,13 @@ func GetChannel(
 	}
 	byModel := make(map[string][]Ability)
 	for _, ability := range filterAbilitiesByConstraints(abilities, model, filters) {
-		byModel[ability.Model] = append(byModel[ability.Model], ability)
+		key := strings.ToLower(ability.Model)
+		byModel[key] = append(byModel[key], ability)
 	}
 	abilities = nil
 	for _, name := range names {
-		if len(byModel[name]) > 0 {
-			abilities = byModel[name]
+		if matches := byModel[strings.ToLower(name)]; len(matches) > 0 {
+			abilities = matches
 			break
 		}
 	}

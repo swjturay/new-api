@@ -127,3 +127,24 @@ func TestCacheGetRandomSatisfiedChannelUsesTokenAutoGroupsWhenGlobalAutoIsEmpty(
 	assert.Equal(t, "default", selectedGroup)
 	assert.Equal(t, "default", common.GetContextKeyString(ctx, constant.ContextKeyAutoGroup))
 }
+
+func TestOverloadRetryStaysInSelectedAutoGroup(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const modelName = "auto-overload"
+	createChannelSelectAutoGroupsChannel(t, db, 2111, "vip", modelName)
+	createChannelSelectAutoGroupsChannel(t, db, 2112, "default", modelName)
+	model.InitChannelCache()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, false)
+	param := &RetryParam{Ctx: c, TokenGroup: "auto", ModelName: modelName}
+	channel, group, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.NotNil(t, channel)
+	require.Equal(t, "vip", group)
+	param.ExcludeChannelIDs = []int{channel.Id}
+	channel, _, err = CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	assert.Nil(t, channel)
+}

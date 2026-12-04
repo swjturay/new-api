@@ -217,8 +217,16 @@ func (channel *Channel) GetKeys() []string {
 }
 
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
+	return channel.GetEnabledKey("")
+}
+
+// GetEnabledKey uses the bound credential when a Responses continuation specifies one.
+func (channel *Channel) GetEnabledKey(fingerprint string) (string, int, *types.NewAPIError) {
 	// If not in multi-key mode, return the original key string directly.
 	if !channel.ChannelInfo.IsMultiKey {
+		if fingerprint != "" && ResponseKeyFingerprint(channel.Key) != fingerprint {
+			return "", 0, types.NewError(errors.New("bound credential unavailable"), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
+		}
 		return channel.Key, 0, nil
 	}
 
@@ -248,9 +256,16 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 	// Collect indexes of enabled keys
 	enabledIdx := make([]int, 0, len(keys))
 	for i := range keys {
-		if getStatus(i) == common.ChannelStatusEnabled {
-			enabledIdx = append(enabledIdx, i)
+		if getStatus(i) != common.ChannelStatusEnabled {
+			continue
 		}
+		if fingerprint != "" {
+			if ResponseKeyFingerprint(keys[i]) == fingerprint {
+				return keys[i], i, nil
+			}
+			continue
+		}
+		enabledIdx = append(enabledIdx, i)
 	}
 	// If no specific status list or none enabled, return an explicit error so caller can
 	// properly handle a channel with no available keys (e.g. mark channel disabled).

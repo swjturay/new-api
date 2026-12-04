@@ -135,7 +135,16 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	}
 	start := common.GetContextKeyInt(param.Ctx, constant.ContextKeyAutoGroupIndex)
 	start = min(max(0, start), len(groups))
-	channel, offset, err := selectHealthyChannel(groups[start:], param.ModelName, priority, filters)
+	allowed := groups[start:]
+	if selected := common.GetContextKeyString(param.Ctx, constant.ContextKeyAutoGroup); selected != "" && !common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry) {
+		idx := slices.Index(groups, selected)
+		if idx < 0 {
+			return nil, selected, nil
+		}
+		start = min(start, idx)
+		allowed = groups[start : idx+1]
+	}
+	channel, offset, err := selectHealthyChannel(allowed, param.ModelName, priority, filters)
 	index := start + offset
 	if offset > 0 {
 		// A later group starts at its highest priority without the previous affinity offset.

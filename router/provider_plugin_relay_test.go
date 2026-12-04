@@ -136,7 +136,7 @@ func newRelayTestGateway(t *testing.T) (*gin.Engine, model.Token) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
 	ratio_setting.InitRatioSettings()
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Log{}, &model.Option{}, &model.Task{}, &model.QuotaData{},
+	require.NoError(t, model.DB.AutoMigrate(&model.ResponseBinding{}, &model.Channel{}, &model.Log{}, &model.Option{}, &model.Task{}, &model.QuotaData{},
 		&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
 	previousMemory, previousLog, previousBatch, previousTimeout := common.MemoryCacheEnabled, common.LogConsumeEnabled, common.BatchUpdateEnabled, constant.StreamingTimeout
 	common.MemoryCacheEnabled, common.LogConsumeEnabled, common.BatchUpdateEnabled, constant.StreamingTimeout = true, true, false, 30

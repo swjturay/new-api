@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -56,21 +57,8 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	}
 	defer closer.Close()
 
-	// Plugins and channel overrides can change a continuation after distribution.
-	// Check the body that will actually leave the gateway, including passthrough.
-	if service.IsHTTPResponses(c) {
-		previousID, err := service.ReadResponsesContinuation(requestBody)
-		if err != nil {
-			return types.NewOpenAIError(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		}
-		if previousID != "" && previousID != common.GetContextKeyString(c, constant.ContextKeyPreviousResponseID) {
-			if rejection := service.ResolveResponsesBinding(c, previousID); rejection != nil {
-				return types.NewOpenAIError(errors.New(i18n.T(c, rejection.MessageID)), types.ErrorCodeAccessDenied, rejection.StatusCode, types.ErrOptionWithSkipRetry())
-			}
-			if id := common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel); id != 0 && id != info.ChannelId {
-				return types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayResponseChannelUnavailable)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
-			}
-		}
+	if apiErr := authorizeResponsesContinuation(c, info, requestBody); apiErr != nil {
+		return apiErr
 	}
 
 	var httpResp *http.Response
@@ -129,4 +117,36 @@ func ConsumeResponsesQuota(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		return
 	}
 	service.PostTextConsumeQuota(c, info, usage, nil)
+}
+
+// Channel overrides and plugins may change the ID after initial authorization.
+func authorizeResponsesContinuation(c *gin.Context, info *relaycommon.RelayInfo, body common.ReplayableBody) *types.NewAPIError {
+	if !service.IsHTTPResponses(c) {
+		return nil
+	}
+	previousID, err := service.ReadResponsesContinuation(body)
+	if err != nil {
+		return types.NewOpenAIError(service.ContinuationValidationError(c, err), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if previousID != "" && previousID != common.GetContextKeyString(c, constant.ContextKeyPreviousResponseID) {
+		if rejection := service.ResolveResponsesBinding(c, previousID); rejection != nil {
+			return types.NewOpenAIError(errors.New(i18n.T(c, rejection.MessageID)), types.ErrorCodeAccessDenied, rejection.StatusCode, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if info == nil {
+		return nil
+	}
+	return checkResponsesCredential(c, info.ChannelId, info.ApiKey, info.ChannelIsMultiKey)
+}
+
+func checkResponsesCredential(c *gin.Context, channelID int, key string, multiKey bool) *types.NewAPIError {
+	bound := common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel)
+	if bound == 0 {
+		return nil
+	}
+	fingerprint := common.GetContextKeyString(c, constant.ContextKeyResponsesBoundKey)
+	if bound != channelID || (fingerprint != "" && fingerprint != model.ResponseKeyFingerprint(key)) || (fingerprint == "" && multiKey) {
+		return types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayResponseChannelUnavailable)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	return nil
 }

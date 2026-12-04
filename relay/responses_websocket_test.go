@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -39,6 +41,28 @@ func normalizeResponsesWSTestMessage(message []byte) (responsesWSCreateRequest, 
 	}
 	create, err := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	return create, envelope.EventID, err
+}
+
+func TestResponsesWSCreateRejectsOtherOwnerBeforeRouting(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupRelayChannelDB(t)
+	require.NoError(t, db.AutoMigrate(&model.ResponseBinding{}))
+	id := fmt.Sprintf("ws-foreign-%d", time.Now().UnixNano())
+	digest := sha256.Sum256([]byte(id))
+	require.NoError(t, db.Create(&model.ResponseBinding{ResponseID: fmt.Sprintf("%x", digest), UserID: 17, ChannelID: 21, KeyFingerprint: model.ResponseKeyFingerprint("first")}).Error)
+	for _, locked := range []int{0, 21} {
+		event := fmt.Sprintf(`{"type":"response.create","response":{"model":"ws-model","input":"next","previous_response_id":%q}}`, id)
+		create, _, err := normalizeResponsesWSTestMessage([]byte(event))
+		require.NoError(t, err)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(create.Body))
+		c.Set("id", 18)
+		session := &responsesWSSession{lockedChannelID: locked}
+		rejection := session.runCall(c, &responsesWSCallState{}, create)
+		require.NotNil(t, rejection)
+		assert.Equal(t, http.StatusNotFound, rejection.StatusCode)
+		assert.Empty(t, c.GetStringSlice("use_channel"))
+	}
 }
 
 func TestNormalizeResponsesWSMaxOutputTokens(t *testing.T) {

@@ -363,7 +363,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		if info.IsStream {
 			return openai.OaiResponsesToChatStreamHandler(c, info, resp)
 		}
-		if a.route.ForceUpstreamStream || upstreamEventStream(resp, false) {
+		if upstreamEventStream(resp, a.route.ForceUpstreamStream) {
 			return openai.OaiResponsesToChatBufferedStreamHandler(c, info, resp)
 		}
 		return openai.OaiResponsesToChatHandler(c, info, resp)

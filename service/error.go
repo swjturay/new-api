@@ -122,12 +122,16 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		var envelope struct {
 			Error types.OpenAIError `json:"error"`
 		}
-		_ = common.Unmarshal(responseBody, &envelope)
-		if envelope.Error.Message == "" {
+		if err := common.Unmarshal(responseBody, &envelope); err != nil {
+			envelope.Error = types.OpenAIError{}
+		}
+		message := envelope.Error.Message
+		if message == "" {
+			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
 			envelope.Error.Message = responseBodyPreview
 		}
 		if IsUpstreamOverload(envelope.Error, resp.StatusCode) {
-			return PreOutputOverload(responses, envelope.Error.Message)
+			return PreOutputOverload(responses, message)
 		}
 	}
 

@@ -1177,9 +1177,9 @@ func TestAdaptorConvertsClaudeAndGeminiRequestsToResponsesUpstream(t *testing.T)
 		},
 	}
 	for _, tt := range tests {
-		for _, mode := range []struct{ clientStream, forceUpstream bool }{{false, false}, {true, false}, {false, true}} {
+		for _, mode := range []struct{ clientStream, forceUpstream, upstreamStream bool }{{false, false, false}, {true, false, true}, {false, true, true}, {false, true, false}} {
 			stream := mode.clientStream
-			t.Run(fmt.Sprintf("%s stream=%v forced=%v", tt.name, stream, mode.forceUpstream), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s stream=%v forced=%v upstreamStream=%v", tt.name, stream, mode.forceUpstream, mode.upstreamStream), func(t *testing.T) {
 				adaptor := &Adaptor{}
 				route := tt.route
 				route.ForceUpstreamStream = mode.forceUpstream
@@ -1208,7 +1208,7 @@ func TestAdaptorConvertsClaudeAndGeminiRequestsToResponsesUpstream(t *testing.T)
 				assert.Equal(t, "https://fallback.example/v1/responses", url)
 
 				upstream, contentType := responsesJSON, "application/json"
-				if stream || mode.forceUpstream {
+				if mode.upstreamStream {
 					upstream, contentType = responsesStream, "text/event-stream"
 				}
 				usage, apiErr := adaptor.DoResponse(c, &http.Response{

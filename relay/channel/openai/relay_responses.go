@@ -41,7 +41,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	// 写入新的 response body
 	if responsesResponse.Error == nil && string(responsesResponse.Status) != `"failed"` {
-		service.RecordResponsesBinding(c, responsesResponse.ID)
+		if err := service.RecordResponsesBinding(c, responsesResponse.ID); err != nil {
+			return nil, err
+		}
 	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
@@ -81,6 +83,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	accumulator := service.NewResponsesUsageAccumulator(info)
 
 	var responseID string
+	var bindingErr *types.NewAPIError
 	failure := scanResponses(c, resp, info, directResponsesSSE, func(frame, data string, sr *helper.StreamResult) {
 		original := data
 		var streamResponse dto.ResponsesStreamResponse
@@ -91,18 +94,22 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 			if streamResponse.Response != nil {
-				if streamResponse.Response.ID != "" && (streamResponse.Type == "response.created" || streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") {
-					responseID = streamResponse.Response.ID
+				if id := streamResponse.Response.ID; id != "" && id != responseID {
+					switch streamResponse.Type {
+					case "response.created", "response.completed", "response.incomplete", "response.done":
+						if string(streamResponse.Response.Status) != `"failed"` {
+							bindingErr = service.RecordResponsesBinding(c, id)
+							if bindingErr != nil {
+								sr.Stop(bindingErr)
+								return
+							}
+							responseID = id
+						}
+					}
 				}
 				data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 			}
 			accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
-			// A client may send its continuation as soon as it reads the terminal
-			// frame. Publish the upstream's successful binding before that flush.
-			if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
-				info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) && !info.StreamStatus.HasErrors() {
-				service.RecordResponsesBinding(c, responseID)
-			}
 			if data != original {
 				// SGLang timestamps need an integer even if the upstream used
 				// multiple SSE data fields for the JSON payload.
@@ -129,6 +136,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	if failure != nil {
 		return nil, failure
+	}
+	if bindingErr != nil {
+		return nil, bindingErr
 	}
 	return accumulator.Finish(), nil
 }

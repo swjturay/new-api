@@ -46,7 +46,7 @@ func splitResponsesFrames() func([]byte, bool) (int, []byte, error) {
 				if remaining >= 0 {
 					remaining = max(0, remaining-end)
 				}
-				return end, data[:end], nil
+				return end, append(data[:end:end], '\n'), nil
 			}
 			newline := bytes.IndexByte(data[scanned:], '\n')
 			if newline < 0 {
@@ -71,7 +71,8 @@ func splitResponsesFrames() func([]byte, bool) (int, []byte, error) {
 		}
 		if atEOF && len(data) != 0 {
 			offset, scanned, completeData = 0, 0, false
-			return len(data), data, nil
+			frame := bytes.TrimRight(data, "\r\n")
+			return len(data), append(frame[:len(frame):len(frame)], '\n', '\n'), nil
 		}
 		// Wake the consumer even if the upstream pauses inside a giant
 		// frame. The scanner retains the partial frame for normal parsing.
@@ -91,8 +92,8 @@ func ResponsesFrames(wire string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		split := splitResponsesFrames()
 		for remaining := wire; remaining != ""; {
-			end, _, _ := split(common.StringToByteSlice(remaining), true)
-			if !yield(remaining[:end]) {
+			end, frame, _ := split(common.StringToByteSlice(remaining), true)
+			if !yield(string(frame)) {
 				return
 			}
 			remaining = remaining[end:]

@@ -44,7 +44,7 @@ func authorizeResponsesContinuation(c *gin.Context) bool {
 		previousID, err = service.ReadResponsesContinuation(storage)
 	}
 	if err != nil {
-		abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+		abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": service.ContinuationValidationError(c, err).Error()}))
 		return false
 	}
 	if rejection := service.ResolveResponsesBinding(c, previousID); rejection != nil {
@@ -157,7 +157,10 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if err := SetupContextForSelectedChannel(c, channel, modelRequest.Model); err != nil && common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) != 0 {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgRelayResponseChannelUnavailable))
+			return
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			policy := service.RequestPolicy(c)
@@ -743,7 +746,15 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
-	key, index, newAPIError := channel.GetNextEnabledKey()
+	bound := common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel)
+	fingerprint := common.GetContextKeyString(c, constant.ContextKeyResponsesBoundKey)
+	if bound != 0 && (channel.Id != bound || (fingerprint == "" && channel.ChannelInfo.IsMultiKey)) {
+		return types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayResponseChannelUnavailable)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	key, index, newAPIError := channel.GetEnabledKey(fingerprint)
+	if bound != 0 && newAPIError != nil {
+		return types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayResponseChannelUnavailable)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	if newAPIError != nil {
 		return newAPIError
 	}

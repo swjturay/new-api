@@ -57,8 +57,8 @@ func TestDetachedImageStreamSettlesAfterDisconnect(t *testing.T) {
 	c.Writer = &cancelAfterWriter{ResponseWriter: c.Writer, needle: "first", cancel: disconnect}
 	usage, apiErr := OpenaiImageStreamHandler(c, info, resp)
 	require.Nil(t, apiErr)
-	require.NotNil(t, info.BillingImageCount)
-	assert.Equal(t, 2, *info.BillingImageCount)
+	assert.Nil(t, info.BillingImageCount)
+	assert.Equal(t, requested, info.RequestedImageCount())
 	assert.Equal(t, 18, usage.TotalTokens)
 	assert.NotContains(t, recorder.Body.String(), "second")
 }

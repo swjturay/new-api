@@ -33,7 +33,10 @@ func scanResponses(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 		data := helper.ResponsesSSEData(frame)
 		if !committed {
 			var event struct {
-				Type string `json:"type"`
+				Type     string `json:"type"`
+				Response struct {
+					Status string `json:"status"`
+				} `json:"response"`
 			}
 			_ = common.UnmarshalJsonStr(data, &event)
 			if event.Type == "" {
@@ -42,6 +45,9 @@ func scanResponses(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 						event.Type = strings.TrimSpace(name)
 					}
 				}
+			}
+			if event.Type == "response.done" && event.Response.Status == "failed" {
+				event.Type = "response.failed"
 			}
 			switch event.Type {
 			case "error", "response.error", "response.failed":

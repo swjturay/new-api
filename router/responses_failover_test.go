@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -188,12 +189,14 @@ func TestResponsesOverloadBudgetAndCooldownFallback(t *testing.T) {
 			io.WriteString(w, `{"error":{"code":"rate_limit_exceeded","message":"too many concurrent requests"}}`)
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
+			io.WriteString(w, "<html>private upstream diagnostics</html>")
 		}
 	})
 	const body = `{"model":"gpt-4o","input":"hi","stream":true}`
 	w := h.request("/v1/responses", body, relayTestToken)
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	assert.Equal(t, []string{"ch-0.invalid", "ch-1.invalid", "ch-2.invalid"}, calls)
+	assert.NotContains(t, w.Body.String(), "private upstream diagnostics")
 	assert.Equal(t, "pre_output_overload", gjson.GetBytes(w.Body.Bytes(), "error.code").String())
 	h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.Host)
@@ -265,8 +268,14 @@ func TestResponsesContinuationOwnership(t *testing.T) {
 			assert.Contains(t, r.Body.String(), "Response not found")
 			require.Len(t, calls, 1)
 			ambiguous := strings.Replace(body, `"previous_response_id":`, `"previous_response_id":"missing","previous_response_id":`, 1)
-			r = h.request("/responses", ambiguous, token.Key)
+			ambiguousRequest := httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader(ambiguous))
+			ambiguousRequest.Header.Set("Accept-Language", "zh-CN")
+			ambiguousRequest.Header.Set("Authorization", "Bearer "+token.Key)
+			ambiguousRequest.Header.Set("Content-Type", "application/json")
+			r = httptest.NewRecorder()
+			h.engine.ServeHTTP(r, ambiguousRequest)
 			require.Equal(t, http.StatusBadRequest, r.Code, r.Body.String())
+			assert.Contains(t, r.Body.String(), "previous_response_id 只能提供一次")
 			require.Len(t, calls, 1)
 			r = h.request("/v1/responses", body, relayTestToken)
 			assert.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
@@ -275,6 +284,44 @@ func TestResponsesContinuationOwnership(t *testing.T) {
 			r = h.request("/responses", strings.Replace(body, previous, "unknown-response", 1), relayTestToken)
 			assert.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
 			assert.Equal(t, []string{"ch-0.invalid", "ch-0.invalid", "ch-1.invalid"}, calls)
+		})
+	}
+}
+
+func TestResponsesIncompleteContinuationPinsUpstreamCredential(t *testing.T) {
+	for _, kind := range []string{"response.incomplete", "response.done"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newResponsesTestGateway(t, 1)
+			var ch model.Channel
+			require.NoError(t, model.DB.First(&ch, h.ids[0]).Error)
+			ch.ChannelInfo.IsMultiKey = true
+			ch.ChannelInfo.MultiKeySize = 2
+			ch.Key = "first-key\nsecond-key"
+			require.NoError(t, model.DB.Save(&ch).Error)
+			model.InitChannelCache()
+			var keys []string
+			h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+				keys = append(keys, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, `data: {"type":%q,"response":{"status":"incomplete","id":%q}}`+"\n\n", kind, h.session)
+			})
+			body := `{"model":"gpt-4o","input":"next","stream":true}`
+			w := h.request("/responses", body, relayTestToken)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, []string{"Bearer first-key"}, keys)
+			ch.Key = "second-key\nfirst-key"
+			require.NoError(t, model.DB.Save(&ch).Error)
+			model.InitChannelCache()
+			next := fmt.Sprintf(`{"model":"gpt-4o","input":"next","stream":true,"previous_response_id":%q}`, h.session)
+			w = h.request("/responses", next, relayTestToken)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, []string{"Bearer first-key", "Bearer first-key"}, keys)
+			ch.Key = "second-key"
+			require.NoError(t, model.DB.Save(&ch).Error)
+			model.InitChannelCache()
+			w = h.request("/responses", next, relayTestToken)
+			assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			assert.Len(t, keys, 2)
 		})
 	}
 }
@@ -383,6 +430,7 @@ func TestResponsesPreludeKeepalive(t *testing.T) {
 }
 
 func TestResponsesBindingDetachedWriteKeepsOwner(t *testing.T) {
+	newResponsesTestGateway(t, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -391,14 +439,52 @@ func TestResponsesBindingDetachedWriteKeepsOwner(t *testing.T) {
 	c.Set("id", 17)
 	c.Set("channel_id", 23)
 	c.Set("token_id", 31)
-	service.RecordResponsesBinding(c, id)
+	require.Nil(t, service.RecordResponsesBinding(c, id))
+	c.Set("channel_id", 25)
+	c.Set("token_id", 32)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "rotated")
+	require.Nil(t, service.RecordResponsesBinding(c, id))
+	var stored model.ResponseBinding
+	require.NoError(t, model.DB.Where("user_id = ?", 17).Take(&stored).Error)
+	assert.Equal(t, 25, stored.ChannelID)
+	assert.Equal(t, 32, stored.TokenID)
+	assert.Equal(t, model.ResponseKeyFingerprint("rotated"), stored.KeyFingerprint)
 	c.Set("id", 18)
 	c.Set("channel_id", 24)
-	service.RecordResponsesBinding(c, id)
+	require.NotNil(t, service.RecordResponsesBinding(c, id))
 	rejection := service.ResolveResponsesBinding(c, id)
 	require.NotNil(t, rejection)
 	assert.Equal(t, http.StatusNotFound, rejection.StatusCode)
 	c.Set("id", 17)
 	require.Nil(t, service.ResolveResponsesBinding(c, id))
+	assert.Equal(t, 25, common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel))
+	assert.Equal(t, stored.KeyFingerprint, common.GetContextKeyString(c, constant.ContextKeyResponsesBoundKey))
+}
+
+func TestResponsesBindingRecoversAfterMissingTable(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/responses", nil)
+	c.Set("id", 17)
+	c.Set("channel_id", 23)
+	id := fmt.Sprintf("response-missing-table-%d", responsesTestChannelID.Add(1))
+	require.Nil(t, service.RecordResponsesBinding(c, id))
+	collision := id + "-collision"
+	require.Nil(t, service.RecordResponsesBinding(c, collision))
+
+	require.NoError(t, model.DB.AutoMigrate(&model.ResponseBinding{}))
+	// A pending cache entry cannot displace a different durable owner on recovery.
+	require.NoError(t, model.DB.Create(&model.ResponseBinding{
+		ResponseID: fmt.Sprintf("%x", sha256.Sum256([]byte(collision))), UserID: 18, ChannelID: 24,
+	}).Error)
+	conflict := service.ResolveResponsesBinding(c, collision)
+	require.NotNil(t, conflict)
+	assert.Equal(t, http.StatusNotFound, conflict.StatusCode)
+
+	require.Nil(t, service.ResolveResponsesBinding(c, id))
 	assert.Equal(t, 23, common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel))
+	c.Set("id", 18)
+	rejection := service.ResolveResponsesBinding(c, id)
+	require.NotNil(t, rejection)
+	assert.Equal(t, http.StatusNotFound, rejection.StatusCode)
 }

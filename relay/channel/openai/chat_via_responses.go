@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -106,6 +107,9 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	}
 	if info.StreamStatus.EndError != nil {
 		return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponse, http.StatusBadGateway)
+	}
+	if info.StreamStatus.EndReason == relaycommon.StreamEndReasonTimeout {
+		return nil, types.NewOpenAIError(context.DeadlineExceeded, types.ErrorCodeBadResponse, http.StatusGatewayTimeout)
 	}
 	if finalResponse == nil {
 		finalResponse = &dto.OpenAIResponsesResponse{

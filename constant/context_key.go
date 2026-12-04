@@ -79,6 +79,7 @@ const (
 	ContextKeyLanguage              ContextKey = "language"
 	ContextKeyIsStream              ContextKey = "is_stream"
 	ContextKeyResponseStreamStatus  ContextKey = "response_stream_status"
+	ContextKeyResponsesBoundKey     ContextKey = "responses_bound_key"
 	ContextKeyPreviousResponseID    ContextKey = "previous_response_id"
 	ContextKeyResponsesBoundChannel ContextKey = "responses_bound_channel"
 	ContextKeyPreOutputSwitches     ContextKey = "pre_output_switches"

@@ -146,6 +146,14 @@ func TestPrefixAbilityRouting(t *testing.T) {
 		channel := Channel{Name: name, Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled, Models: name, Group: "prefix-test"}
 		require.NoError(t, channel.Insert())
 	}
+	// The database collation determines whether case variants match. Routing
+	// and the configured-model check must agree under either collation.
+	common.MemoryCacheEnabled = false
+	configured, err := IsModelConfiguredForGroups([]string{"prefix-test"}, "CLAUDE-OPUS-4-6")
+	require.NoError(t, err)
+	selected, err := GetChannel("prefix-test", "CLAUDE-OPUS-4-6", 0, nil)
+	require.NoError(t, err)
+	assert.Equal(t, configured, selected != nil)
 	for _, cached := range []bool{false, true} {
 		common.MemoryCacheEnabled = cached
 		InitChannelCache()

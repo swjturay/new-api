@@ -1,7 +1,6 @@
 package openai
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -182,8 +181,19 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
 	// client still receives a terminal data: [DONE].
-	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone {
-		helper.Done(c)
+	clientAborted := writeFailed || c.Request.Context().Err() != nil
+	select {
+	case <-info.ImageClientDone:
+		clientAborted = true
+	default:
+	}
+	if !clientAborted && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone {
+		clientAborted = helper.StringData(c, "[DONE]") != nil
+		select {
+		case <-info.ImageClientDone:
+			clientAborted = true
+		default:
+		}
 	}
 
 	applyUsagePostProcessing(info, usage, lastStreamData)
@@ -197,7 +207,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	if info.StreamStatus != nil {
 		upstreamFinished := info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone ||
 			info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF
-		if upstreamFinished || completedImages > int64(info.RequestedImageCount()) {
+		if (upstreamFinished && !clientAborted) || completedImages > int64(info.RequestedImageCount()) {
 			info.UpdateImageCount(completedImages)
 		}
 	}
@@ -224,12 +234,12 @@ func writeOpenaiImageStreamChunk(c *gin.Context, data []byte) error {
 // "data:" payload. A payload carrying just a "message" key is deliberately NOT
 // treated as an error to avoid false positives.
 func isOpenAIImageStreamErrorEvent(data []byte) bool {
-	if !json.Valid(data) {
+	if !ojson.ValidBytes(data) {
 		return false
 	}
 	var payload struct {
-		Type  string          `json:"type"`
-		Error json.RawMessage `json:"error"`
+		Type  string            `json:"type"`
+		Error common.RawMessage `json:"error"`
 	}
 	if err := common.Unmarshal(data, &payload); err != nil {
 		return false
@@ -239,12 +249,12 @@ func isOpenAIImageStreamErrorEvent(data []byte) bool {
 }
 
 func extractOpenAIImageStreamErrorMessage(data []byte) string {
-	if len(data) == 0 || !json.Valid(data) {
+	if len(data) == 0 || !ojson.ValidBytes(data) {
 		return "upstream image stream returned error event"
 	}
 	var payload struct {
-		Message string          `json:"message"`
-		Error   json.RawMessage `json:"error"`
+		Message string            `json:"message"`
+		Error   common.RawMessage `json:"error"`
 	}
 	if err := common.Unmarshal(data, &payload); err != nil {
 		return "upstream image stream returned error event"

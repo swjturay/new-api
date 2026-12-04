@@ -272,6 +272,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		// The request plugins' report hooks get the response once it settled.
 		requestplugin.Report(c, types.RelayFormatOpenAIResponses, info, ingressRecord, cmp.Or(apiErr, stopErr))
 	}()
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return newResponsesWSInvalidRequestError(err)
+	}
+	if rejection := authorizeResponsesContinuation(c, nil, storage); rejection != nil {
+		return rejection
+	}
 	if modelName == "" {
 		return newResponsesWSInvalidRequestError(errors.New("model is required"))
 	}
@@ -540,7 +547,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						service.RecordChannelAffinity(c, s.lockedChannelID)
 					}
 					accepted = true
-					if event.Response != nil && event.Response.ID != "" {
+					if event.Response != nil && event.Response.ID != "" && event.Response.ID != responseID {
+						if err := service.RecordResponsesBinding(c, event.Response.ID); err != nil {
+							state.closeCode = websocket.CloseInternalServerErr
+							return err
+						}
 						responseID = event.Response.ID
 					}
 				}
@@ -656,6 +667,9 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled || !channel.GetSetting().ResponsesWebSocketEnabled {
 		return types.NewErrorWithStatusCode(errors.New("Responses WebSocket is disabled for this channel"), types.ErrorCode(appdto.FilterResponsesWebSocket), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
+	if err := checkResponsesCredential(c, s.lockedChannelID, s.lockedKey, channel.ChannelInfo.IsMultiKey); err != nil {
+		return err
+	}
 	keyEnabled := channel.Key == s.lockedKey
 	if channel.ChannelInfo.IsMultiKey {
 		keys := channel.GetKeys()
@@ -770,6 +784,9 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 		return nil, apiErr
 	}
 	defer closer.Close()
+	if apiErr := authorizeResponsesContinuation(c, info, body); apiErr != nil {
+		return nil, apiErr
+	}
 	jsonData, err := io.ReadAll(body)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
