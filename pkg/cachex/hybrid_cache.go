@@ -37,9 +37,10 @@ type HybridCache[V any] struct {
 	redisCodec   ValueCodec[V]
 	redisEnabled func() bool
 
-	memOnce sync.Once
-	memInit func() *hot.HotCache[string, V]
-	mem     *hot.HotCache[string, V]
+	insertMu sync.Mutex
+	memOnce  sync.Once
+	memInit  func() *hot.HotCache[string, V]
+	mem      *hot.HotCache[string, V]
 }
 
 func NewHybridCache[V any](cfg HybridCacheConfig[V]) *HybridCache[V] {
@@ -113,7 +114,6 @@ func (c *HybridCache[V]) SetWithTTL(key string, v V, ttl time.Duration) error {
 	if full == "" {
 		return nil
 	}
-
 	if c.redisOn() {
 		raw, err := c.redisCodec.Encode(v)
 		if err != nil {
@@ -123,8 +123,34 @@ func (c *HybridCache[V]) SetWithTTL(key string, v V, ttl time.Duration) error {
 		defer cancel()
 		return c.redis.Set(ctx, full, raw, ttl).Err()
 	}
-
 	c.memCache().SetWithTTL(full, v, ttl)
+	return nil
+}
+
+// SetIfAbsentWithTTL preserves the first live binding when independent
+// upstreams return the same object ID or requests finish concurrently.
+func (c *HybridCache[V]) SetIfAbsentWithTTL(ctx context.Context, key string, v V, ttl time.Duration) error {
+	full := c.ns.FullKey(key)
+	if full == "" {
+		return nil
+	}
+	if c.redisOn() {
+		raw, err := c.redisCodec.Encode(v)
+		if err != nil {
+			return err
+		}
+		return c.redis.SetNX(ctx, full, raw, ttl).Err()
+	}
+	c.insertMu.Lock()
+	defer c.insertMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cache := c.memCache()
+	if _, found, err := cache.Get(full); err != nil || found {
+		return err
+	}
+	cache.SetWithTTL(full, v, ttl)
 	return nil
 }
 

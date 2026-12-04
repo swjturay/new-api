@@ -31,8 +31,34 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
+func authorizeResponsesContinuation(c *gin.Context) bool {
+	if !service.IsHTTPResponses(c) {
+		return true
+	}
+	if _, checked := common.GetContextKey(c, constant.ContextKeyPreviousResponseID); checked {
+		return true
+	}
+	var previousID string
+	storage, err := common.GetBodyStorage(c)
+	if err == nil {
+		previousID, err = service.ReadResponsesContinuation(storage)
+	}
+	if err != nil {
+		abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+		return false
+	}
+	if rejection := service.ResolveResponsesBinding(c, previousID); rejection != nil {
+		abortWithOpenAiMessage(c, rejection.StatusCode, i18n.T(c, rejection.MessageID))
+		return false
+	}
+	return true
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if !authorizeResponsesContinuation(c) {
+			return
+		}
 		var channel *model.Channel
 		defer func() {
 			if c.Writer.Status() >= 400 {
@@ -51,7 +77,7 @@ func Distribute() func(c *gin.Context) {
 			return
 		}
 		_, pinned, _ := constraints.ResolvedPin()
-		if !pinned {
+		if !pinned || common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) > 0 {
 			// Select a channel for the user
 			// check token model mapping
 			modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
@@ -134,7 +160,10 @@ func Distribute() func(c *gin.Context) {
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
-			service.RecordChannelAffinity(c, channel.Id)
+			policy := service.RequestPolicy(c)
+			if policy.Attempts == 0 || policy.Successful {
+				service.RecordChannelAffinity(c, channel.Id)
+			}
 		}
 	}
 }

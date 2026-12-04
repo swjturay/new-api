@@ -4,7 +4,14 @@ import (
 	"sync"
 
 	"github.com/MoeForge/moego/regexp"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/gin-gonic/gin"
 )
 
 // Chat→Responses upgrade policy is host routing logic (it decides *whether*
@@ -51,4 +58,33 @@ func ShouldChatCompletionsUseResponsesGlobal(channelID int, channelType int, mod
 		channelType,
 		model,
 	)
+}
+
+// UsesResponsesUpstream is also called during request preparation, before the
+// adaptor initializes ChannelMeta. Neither keepalive may commit a gated stream.
+func UsesResponsesUpstream(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	native := info.RelayMode == relayconstant.RelayModeResponses
+	if !native && info.RelayFormat != types.RelayFormatClaude && info.RelayFormat != types.RelayFormatOpenAI && info.RelayFormat != types.RelayFormatGemini {
+		return false
+	}
+	other, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	if route, ok := other.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, info.OriginModelName); ok {
+		if route.ConvertsToResponses() {
+			return true
+		}
+		if !route.SupportsPassThroughBody() {
+			return false
+		}
+		if route.PassThroughBodyEnabled {
+			return native
+		}
+	}
+	if native {
+		return true
+	}
+	selected, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	if selected.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+		return false
+	}
+	return ShouldChatCompletionsUseResponsesGlobal(c.GetInt("channel_id"), c.GetInt("channel_type"), info.OriginModelName)
 }

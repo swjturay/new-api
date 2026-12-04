@@ -517,6 +517,9 @@ func taskPluginOwnsTasks(c *gin.Context, meta pluginruntime.Meta, taskIDs []stri
 func RouteTaskPluginEndpoint() gin.HandlerFunc {
 	pinEndpoint := PinTaskPluginEndpoint()
 	return func(c *gin.Context) {
+		if !authorizeResponsesContinuation(c) {
+			return
+		}
 		generation := pluginruntime.DefaultRegistry.Generation()
 		request, err := getModelFromRequest(c)
 		if err != nil || generation == nil {

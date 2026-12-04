@@ -179,7 +179,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
+	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled &&
+		!service.UsesResponsesUpstream(c, relayInfo) {
 		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 		defer stopKeepAlive()
 	}
@@ -201,17 +202,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	var attempted []int
+	for retryParam.GetRetry() <= max(0, common.RetryTimes) {
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, nil)
+		relayInfo.ResponsesOutputCommitted = false
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = len(attempted)
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
-			newAPIError = channelErr
+			if newAPIError.GetErrorCode() != service.ErrorCodePreOutputOverload {
+				newAPIError = channelErr
+			}
 			break
 		}
+		attempted = append(attempted, channel.Id)
 		service.AppendUsedChannel(c, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
@@ -255,12 +262,27 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.LastError = newAPIError
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
+		if relayInfo.ResponsesOutputCommitted {
+			decision = service.PolicyDecision{Action: "stop", Reason: "responses_stream_committed", Source: "system"}
+		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
 		if decision.Action != "retry" {
 			break
 		}
+		if newAPIError.GetErrorCode() == service.ErrorCodePreOutputOverload {
+			common.SetContextKey(c, constant.ContextKeyPreOutputSwitches, common.GetContextKeyInt(c, constant.ContextKeyPreOutputSwitches)+1)
+			retryParam.ExcludeChannelIDs = attempted
+			if retryParam.TokenGroup == "auto" {
+				groups := service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+				if index := slices.Index(groups, service.RequestPolicy(c).SelectedGroup); index >= 0 {
+					common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, index)
+				}
+			}
+			continue
+		}
+		retryParam.IncreaseRetry()
 	}
 
 	useChannel := c.GetStringSlice("use_channel")

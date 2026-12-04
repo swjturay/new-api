@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -39,6 +40,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
 	// 写入新的 response body
+	if responsesResponse.Error == nil && string(responsesResponse.Status) != `"failed"` {
+		service.RecordResponsesBinding(c, responsesResponse.ID)
+	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	// compute usage
@@ -76,20 +80,44 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-
-		// 检查当前数据是否包含 completed 状态和 usage 信息
+	var responseID string
+	failure := scanResponses(c, resp, info, directResponsesSSE, func(frame, data string, sr *helper.StreamResult) {
+		original := data
 		var streamResponse dto.ResponsesStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
-			sr.Error(err)
+		if data != "" {
+			if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+				logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
+				sr.Error(err)
+				return
+			}
+			if streamResponse.Response != nil {
+				if streamResponse.Response.ID != "" && (streamResponse.Type == "response.created" || streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") {
+					responseID = streamResponse.Response.ID
+				}
+				data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
+			}
+			accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+			// A client may send its continuation as soon as it reads the terminal
+			// frame. Publish the upstream's successful binding before that flush.
+			if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
+				info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) && !info.StreamStatus.HasErrors() {
+				service.RecordResponsesBinding(c, responseID)
+			}
+			if data != original {
+				// SGLang timestamps need an integer even if the upstream used
+				// multiple SSE data fields for the JSON payload.
+				if strings.Contains(frame, original) {
+					frame = strings.Replace(frame, original, data, 1)
+				} else {
+					frame = "event: " + streamResponse.Type + "\ndata: " + data + "\n\n"
+				}
+			}
+		}
+		if _, err := c.Writer.Write(common.StringToByteSlice(frame)); err != nil {
+			sr.Stop(err)
 			return
 		}
-		if streamResponse.Response != nil {
-			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
-		}
-		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
-		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+		if err := helper.FlushWriter(c); err != nil {
 			sr.Stop(err)
 			return
 		}
@@ -99,8 +127,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	})
 
-	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
-	info.StreamStatus.RequireTerminal()
+	if failure != nil {
+		return nil, failure
+	}
 	return accumulator.Finish(), nil
 }
 

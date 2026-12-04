@@ -14,8 +14,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
 )
 
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
@@ -85,13 +87,27 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	return relayErrorHandler(ctx, resp, showBodyWhenFail, nil)
+}
+
+func RelayHTTPError(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+	if UsesResponsesUpstream(c, info) {
+		return relayErrorHandler(c.Request.Context(), resp, false, c)
+	}
+	return RelayErrorHandler(c.Request.Context(), resp, false)
+}
+
+func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool, responses *gin.Context) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
+	defer CloseResponseBodyGracefully(resp)
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if responses != nil && (resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == 529) {
+			return PreOutputOverload(responses, "")
+		}
 		return
 	}
-	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
@@ -100,6 +116,19 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			return fmt.Errorf("bad response status code %d, body: %s", resp.StatusCode, responseBodyText)
 		}
 		return fmt.Errorf("bad response status code %d, message: %s, body: %s", resp.StatusCode, message, responseBodyText)
+	}
+
+	if responses != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == 529) {
+		var envelope struct {
+			Error types.OpenAIError `json:"error"`
+		}
+		_ = common.Unmarshal(responseBody, &envelope)
+		if envelope.Error.Message == "" {
+			envelope.Error.Message = responseBodyPreview
+		}
+		if IsUpstreamOverload(envelope.Error, resp.StatusCode) {
+			return PreOutputOverload(responses, envelope.Error.Message)
+		}
 	}
 
 	err = common.Unmarshal(responseBody, &errResponse)
@@ -138,7 +167,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 }
 
 func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) {
-	if newApiErr == nil {
+	if newApiErr == nil || newApiErr.GetErrorCode() == ErrorCodePreOutputOverload {
 		return
 	}
 	if statusCodeMappingStr == "" || statusCodeMappingStr == "{}" {

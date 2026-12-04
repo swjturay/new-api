@@ -51,6 +51,12 @@ relay.access_token_unsupported: "Access tokens are not supported here"
 relay.request_rejected: "Request rejected by policy"
 relay.request_plugin_failed: "A request plugin failed"
 relay.response_rejected: "Response stopped by policy"
+relay.response_not_found: "Response not found"
+relay.response_channel_unavailable: "Response channel unavailable"
+relay.response_binding_unavailable: "Response binding unavailable"
+relay.responses_ended_before_output: "Upstream Responses stream ended before output"
+relay.responses_stream_failed: "Upstream Responses stream failed"
+relay.upstream_overloaded: "Upstream temporarily overloaded"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}'s initial token"

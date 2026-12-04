@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -47,12 +48,13 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 }
 
 type RetryParam struct {
-	Ctx          *gin.Context
-	TokenGroup   string
-	ModelName    string
-	RequestPath  string
-	Retry        *int
-	resetNextTry bool
+	Ctx               *gin.Context
+	TokenGroup        string
+	ModelName         string
+	RequestPath       string
+	Retry             *int
+	resetNextTry      bool
+	ExcludeChannelIDs []int
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -118,100 +120,88 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
 	filters := GetChannelConstraints(param.Ctx).Filters
-	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
-
-	if param.TokenGroup == "auto" {
-		userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
-		autoGroups := GetRequestAutoGroups(param.Ctx, userGroup)
-		if len(autoGroups) == 0 {
-			return nil, param.TokenGroup, errors.New("auto groups is not enabled")
-		}
-
-		// startGroupIndex: the group index to start searching from
-		// startGroupIndex: 开始搜索的分组索引
-		startGroupIndex := 0
-		crossGroupRetry := common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry)
-
-		if lastGroupIndex, exists := common.GetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex); exists {
-			if idx, ok := lastGroupIndex.(int); ok {
-				startGroupIndex = idx
-			}
-		}
-
-		// A later group can still serve the model after an earlier lookup fails.
-		var lookupErr error
-		for i := startGroupIndex; i < len(autoGroups); i++ {
-			autoGroup := autoGroups[i]
-			// Calculate priorityRetry for current group
-			// 计算当前分组的 priorityRetry
-			groupRetry := param.GetRetry()
-			// A new group starts from its highest priority without the affinity offset.
-			if i > startGroupIndex {
-				groupRetry = 0
-			}
-			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
-			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
-
-			candidate, groupErr := model.GetRandomSatisfiedChannel(
-				autoGroup,
-				param.ModelName,
-				priorityRetry,
-				filters,
-			)
-			if groupErr != nil {
-				lookupErr = groupErr
-			}
-			if groupErr != nil || candidate == nil {
-				// Current group has no available channel for this model, try next group
-				// 当前分组没有该模型的可用渠道，尝试下一个分组
-				logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", autoGroup, param.ModelName, priorityRetry)
-				// 重置状态以尝试下一个分组
-				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
-				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupRetryIndex, 0)
-				// Reset retry counter so outer loop can continue for next group
-				// 重置重试计数器，以便外层循环可以为下一个分组继续
-				param.SetRetry(0)
-				affinityRetryOffset = 0
-				param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
-				continue
-			}
-			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, autoGroup)
-			logger.LogDebug(param.Ctx, "Auto selected group: %s", autoGroup)
-
-			// Prepare state for next retry
-			// 为下一次重试准备状态
-			if crossGroupRetry && groupRetry >= common.RetryTimes {
-				// Current group has exhausted all retries, prepare to switch to next group
-				// This request still uses current group, but next retry will use next group
-				// 当前分组已用完所有重试次数，准备切换到下一个分组
-				// 本次请求仍使用当前分组，但下次重试将使用下一个分组
-				logger.LogDebug(param.Ctx, "Current group %s retries exhausted (groupRetry=%d >= RetryTimes=%d), preparing switch to next group for next retry", autoGroup, groupRetry, common.RetryTimes)
-				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
-				// Reset retry counter so outer loop can continue for next group
-				// 重置重试计数器，以便外层循环可以为下一个分组继续
-				param.SetRetry(0)
-				param.ResetRetryNextTry()
-				param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
-			} else {
-				// Stay in current group, save current state
-				// 保持在当前分组，保存当前状态
-				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
-			}
-			return candidate, autoGroup, nil
-		}
-		return nil, param.TokenGroup, lookupErr
+	if len(param.ExcludeChannelIDs) > 0 {
+		filters = append(slices.Clip(filters), dto.ExcludeChannels(param.ExcludeChannelIDs))
+	}
+	priority := max(0, param.GetRetry()-param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset))
+	if param.TokenGroup != "auto" {
+		channel, _, err := selectHealthyChannel([]string{param.TokenGroup}, param.ModelName, priority, filters)
+		return channel, param.TokenGroup, err
 	}
 
-	channel, err := model.GetRandomSatisfiedChannel(
-		param.TokenGroup,
-		param.ModelName,
-		max(param.GetRetry()-affinityRetryOffset, 0),
-		filters,
-	)
-	if err != nil {
+	groups := GetRequestAutoGroups(param.Ctx, common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup))
+	if len(groups) == 0 {
+		return nil, param.TokenGroup, errors.New("auto groups is not enabled")
+	}
+	start := common.GetContextKeyInt(param.Ctx, constant.ContextKeyAutoGroupIndex)
+	start = min(max(0, start), len(groups))
+	channel, offset, err := selectHealthyChannel(groups[start:], param.ModelName, priority, filters)
+	index := start + offset
+	if offset > 0 {
+		// A later group starts at its highest priority without the previous affinity offset.
+		param.SetRetry(0)
+		param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
+		common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupRetryIndex, 0)
+	}
+	common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, index)
+	if channel == nil {
 		return nil, param.TokenGroup, err
 	}
-	return channel, param.TokenGroup, nil
+	group := groups[index]
+	common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, group)
+	if common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry) && param.GetRetry() >= common.RetryTimes {
+		common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, index+1)
+		param.SetRetry(0)
+		param.ResetRetryNextTry()
+		param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
+	}
+	return channel, group, nil
+}
+
+// Keep the first eligible cooled channel as a last resort across all allowed
+// groups. Each selection still uses the model selector's priorities and weights.
+func selectHealthyChannel(groups []string, modelName string, priority int, filters []dto.ChannelFilter) (*model.Channel, int, error) {
+	var fallback *model.Channel
+	var fallbackIndex int
+	var lookupErr error
+	var healthyFilters []dto.ChannelFilter
+	for i, group := range groups {
+		if i > 0 {
+			priority = 0
+		}
+		candidate, err := model.GetRandomSatisfiedChannel(group, modelName, priority, filters)
+		if err != nil {
+			lookupErr = err
+			continue
+		}
+		if candidate == nil {
+			continue
+		}
+		if !channelCoolingDown(candidate.Id) {
+			return candidate, i, nil
+		}
+		if fallback == nil {
+			fallback, fallbackIndex = candidate, i
+			healthyFilters = append(slices.Clip(filters), dto.ExcludeChannels(channelCooldowns.Keys()))
+		}
+		healthy, err := model.GetRandomSatisfiedChannel(group, modelName, priority, healthyFilters)
+		if err != nil {
+			lookupErr = err
+			continue
+		}
+		if healthy != nil {
+			return healthy, i, nil
+		}
+	}
+	if fallback != nil {
+		return fallback, fallbackIndex, nil
+	}
+	return nil, len(groups), lookupErr
+}
+
+func channelCoolingDown(id int) bool {
+	_, found, _ := channelCooldowns.Get(id)
+	return found
 }
 
 func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []string) {
@@ -295,6 +285,23 @@ type ChannelSelectError struct {
 	NoAvailableChannel bool
 }
 
+// eligibleChannelGroup applies the same ability check to affinity and Responses pins.
+func eligibleChannelGroup(c *gin.Context, usingGroup, modelName string, channelID int) (string, bool) {
+	groups := []string{usingGroup}
+	if usingGroup == "auto" {
+		groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	}
+	for _, group := range groups {
+		if model.IsChannelEnabledForGroupModel(group, modelName, channelID) {
+			if usingGroup == "auto" {
+				common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
+			}
+			return group, true
+		}
+	}
+	return "", false
+}
+
 // SelectChannelForRequest resolves the channel for one attempt with the rules
 // shared by the HTTP distributor and the Responses WebSocket relay: a pinned
 // channel wins, then session affinity (first attempt only), then a random
@@ -303,7 +310,11 @@ type ChannelSelectError struct {
 // callers. The caller still applies SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
 	constraints := GetChannelConstraints(c)
+	boundID := common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel)
 	if pin, found, overridden := constraints.ResolvedPin(); found {
+		if boundID > 0 && boundID != pin.ChannelId {
+			return nil, "", &ChannelSelectError{StatusCode: http.StatusForbidden, MessageID: i18n.MsgRelayResponseChannelUnavailable}
+		}
 		for _, lost := range overridden {
 			logger.LogWarn(c, common.LogText(
 				"channel pin overridden: winning_source=%s winning_channel_id=%d overridden_source=%s overridden_channel_id=%d",
@@ -324,79 +335,72 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				FilterKind: kind, Channel: channel,
 			}
 		}
+		if boundID > 0 {
+			if group, ok := eligibleChannelGroup(c, retry.TokenGroup, modelName, channel.Id); ok {
+				return channel, group, nil
+			}
+			return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, MessageID: i18n.MsgRelayResponseChannelUnavailable}
+		}
 		return channel, "", nil
 	}
 
 	usingGroup := retry.TokenGroup
-	var channel *model.Channel
-	var selectGroup string
 	if retry.GetRetry() == 0 {
-		if preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup); found {
-			affinityUsable := false
+		preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup)
+		if boundID > 0 {
+			preferredChannelID, found = boundID, true
+		}
+		if found && (boundID > 0 || RequestPolicy(c).SessionMode == "strict" || !channelCoolingDown(preferredChannelID)) {
 			preferred, err := model.CacheGetChannel(preferredChannelID)
-			affinitySatisfied := false
 			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
-				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
-			}
-			if affinitySatisfied {
-				if usingGroup == "auto" {
-					userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-					for _, g := range GetRequestAutoGroups(c, userGroup) {
-						if model.IsChannelEnabledForGroupModel(g, modelName, preferred.Id) {
-							selectGroup = g
-							common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
-							channel = preferred
-							affinityUsable = true
-							MarkChannelAffinityUsed(c, g, preferred.Id)
-							break
+				if ok, _ := model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters); ok {
+					if group, enabled := eligibleChannelGroup(c, usingGroup, modelName, preferred.Id); enabled {
+						if boundID == 0 {
+							MarkChannelAffinityUsed(c, group, preferred.Id)
 						}
+						return preferred, group, nil
 					}
-				} else if model.IsChannelEnabledForGroupModel(usingGroup, modelName, preferred.Id) {
-					channel = preferred
-					selectGroup = usingGroup
-					affinityUsable = true
-					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
 			}
-			if !affinityUsable && !ShouldKeepChannelAffinityOnChannelDisabled() {
+			if boundID > 0 {
+				return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, MessageID: i18n.MsgRelayResponseChannelUnavailable}
+			}
+			if !ShouldKeepChannelAffinityOnChannelDisabled() {
 				ClearCurrentChannelAffinityCache(c)
 			}
-			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" {
+			if RequestPolicy(c).SessionMode == "strict" {
 				return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "strict_session_binding_unavailable"}
 			}
 		}
 	}
 
+	var configured bool
+	channel, selectGroup, err := CacheGetRandomSatisfiedChannel(retry)
+	if channel == nil && err == nil {
+		groups := []string{usingGroup}
+		if usingGroup == "auto" {
+			groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+		}
+		configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+	}
+	if err != nil {
+		showGroup := usingGroup
+		if usingGroup == "auto" {
+			showGroup = fmt.Sprintf("auto(%s)", selectGroup)
+		}
+		return nil, selectGroup, &ChannelSelectError{
+			StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorGetChannelFailed,
+			Params: map[string]any{"Group": showGroup, "Model": modelName, "Error": err.Error()},
+		}
+	}
 	if channel == nil {
-		var err error
-		var configured bool
-		channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
-		if channel == nil && err == nil {
-			groups := []string{usingGroup}
-			if usingGroup == "auto" {
-				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
-			}
-			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+		status, messageID := http.StatusNotFound, i18n.MsgDistributorModelNotFound
+		if configured {
+			status, messageID = http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
 		}
-		if err != nil {
-			showGroup := usingGroup
-			if usingGroup == "auto" {
-				showGroup = fmt.Sprintf("auto(%s)", selectGroup)
-			}
-			return nil, selectGroup, &ChannelSelectError{
-				StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorGetChannelFailed,
-				Params: map[string]any{"Group": showGroup, "Model": modelName, "Error": err.Error()},
-			}
-		}
-		if channel == nil {
-			status, messageID := http.StatusNotFound, i18n.MsgDistributorModelNotFound
-			if configured {
-				status, messageID = http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
-			}
-			return nil, selectGroup, &ChannelSelectError{
-				StatusCode: status, Code: types.ErrorCodeModelNotFound, MessageID: messageID,
-				Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
-			}
+		return nil, selectGroup, &ChannelSelectError{
+			StatusCode: status, Code: types.ErrorCodeModelNotFound, MessageID: messageID,
+			Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
 		}
 	}
 	if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {

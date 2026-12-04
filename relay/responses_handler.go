@@ -1,10 +1,14 @@
 package relay
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -52,6 +56,23 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	}
 	defer closer.Close()
 
+	// Plugins and channel overrides can change a continuation after distribution.
+	// Check the body that will actually leave the gateway, including passthrough.
+	if service.IsHTTPResponses(c) {
+		previousID, err := service.ReadResponsesContinuation(requestBody)
+		if err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if previousID != "" && previousID != common.GetContextKeyString(c, constant.ContextKeyPreviousResponseID) {
+			if rejection := service.ResolveResponsesBinding(c, previousID); rejection != nil {
+				return types.NewOpenAIError(errors.New(i18n.T(c, rejection.MessageID)), types.ErrorCodeAccessDenied, rejection.StatusCode, types.ErrOptionWithSkipRetry())
+			}
+			if id := common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel); id != 0 && id != info.ChannelId {
+				return types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayResponseChannelUnavailable)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+			}
+		}
+	}
+
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -64,7 +85,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		httpResp = resp.(*http.Response)
 
 		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			newAPIError = service.RelayHTTPError(c, info, httpResp)
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError

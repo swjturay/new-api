@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -21,6 +22,7 @@ import (
 
 func newResponsesChatTestContext(t *testing.T, body string, isStream bool) (*gin.Context, *httptest.ResponseRecorder, *http.Response, *relaycommon.RelayInfo) {
 	t.Helper()
+	require.NoError(t, i18n.Init())
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -331,5 +333,63 @@ func requireOrderedSubstrings(t *testing.T, s string, parts ...string) {
 		idx := strings.Index(s[offset:], part)
 		require.NotEqualf(t, -1, idx, "missing %q after byte offset %d", part, offset)
 		offset += idx + len(part)
+	}
+}
+
+func TestResponsesPreludeErrorHandling(t *testing.T) {
+	for _, tc := range []struct {
+		frame    string
+		status   int
+		overload bool
+	}{
+		{`{"type":"error","error":{"message":"Our servers are currently OVERLOADED. Please try again later."}}`, 503, true},
+		{`{"error":{"message":"Our servers are overloaded"}}`, 503, true},
+		{`{"type":"response.failed","response":{"error":{"message":"Too many concurrent requests"}}}`, 503, true},
+		{`{"type":"response.error","error":{"type":"server_error","message":"Server capacity exhausted; try again later"}}`, 503, true},
+		{`{"type":"error","code":"slow_down"}`, 503, true},
+		{`{"type":"error","error":{"type":"overloaded_error"}}`, 503, true},
+		{`{"type":"error","error":{"code":"server_is_overloaded"}}`, 503, true},
+		{`{"type":"error","error":{"code":"service_unavailable_error"}}`, 503, true},
+		{`{"type":"error","error":{"code":"rate_limit_exceeded","message":"Your usage limit was reached. Try again later."}}`, 429, false},
+		{`{"type":"error","error":{"type":"rate_limit_exceeded","message":"Daily quota reached"}}`, 429, false},
+		{`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"context too long"}}}`, 400, false},
+		{`{"type":"response.failed","response":{"id":"first","status":"failed","usage":null,"error":{"code":"server_error","message":"sensitive upstream detail"}}}`, 502, false},
+	} {
+		t.Run(tc.frame, func(t *testing.T) {
+			body := ": keepalive\n\ndata: {\"type\":\"response.metadata\"}\n\nevent: error\ndata: " + tc.frame + "\n\n"
+			c, w, resp, info := newResponsesChatTestContext(t, body, true)
+			handler := OaiResponsesStreamHandler
+			if !tc.overload {
+				usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.Equal(t, body, w.Body.String())
+				assert.Equal(t, string(relaycommon.ResponseOutcomeFailed), info.StreamStatus.ResponseOutcome())
+				// Converted clients still receive the upstream error as HTTP.
+				handler = OaiResponsesToChatStreamHandler
+				c, w, resp, info = newResponsesChatTestContext(t, body, true)
+			}
+			reader, writer := io.Pipe()
+			resp.Body = reader
+			t.Cleanup(func() { writer.Close() })
+			sent := make(chan error, 1)
+			go func() {
+				_, err := io.WriteString(writer, body)
+				sent <- err
+			}()
+			// The upstream keeps the connection open after the error event.
+			usage, apiErr := handler(c, info, resp)
+			require.NoError(t, <-sent)
+			_, err := io.WriteString(writer, "late output")
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+			require.NotNil(t, apiErr)
+			assert.Nil(t, usage)
+			assert.Equal(t, tc.status, apiErr.StatusCode)
+			assert.Equal(t, tc.overload, apiErr.GetErrorCode() == service.ErrorCodePreOutputOverload)
+			assert.Equal(t, !tc.overload, types.IsSkipRetryError(apiErr))
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, w.Body.String())
+		})
 	}
 }

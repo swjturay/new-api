@@ -63,17 +63,16 @@ type responsesLifecycleWriter struct {
 	cancel            context.CancelFunc
 	cancelBeforeFlush bool
 	waitForCleanup    bool
-	failWrite         int
+	failAtByte        int
 	writeErr          error
 	flushErr          error
-	writes            int
 	needle            string
 }
 
 func (w *responsesLifecycleWriter) Write(p []byte) (int, error) {
-	w.writes++
-	if w.writes == w.failWrite {
-		return 0, w.writeErr
+	if remaining := w.failAtByte - w.Body.Len(); w.failAtByte > 0 && remaining <= len(p) {
+		n, _ := w.ResponseRecorder.Write(p[:remaining])
+		return n, w.writeErr
 	}
 	n, err := w.ResponseRecorder.Write(p)
 	if w.cancelBeforeFlush && strings.Contains(w.Body.String(), w.needle) {
@@ -147,7 +146,7 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			if tc.responseStatus == "" {
 				payload = `{"type":"response.output_text.delta","delta":"hello"}`
 			}
-			sse := "data: " + payload + "\n\n"
+			sse := "event: " + tc.event + "\ndata: " + payload + "\n\n"
 			if tc.priorError {
 				sse = "data: invalid JSON\n\n" + sse
 			}
@@ -164,7 +163,7 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			writer := &responsesLifecycleWriter{
 				ResponseRecorder: httptest.NewRecorder(), body: body, needle: payload + "\n\n",
 				cancelBeforeFlush: tc.cancelBeforeFlush, waitForCleanup: tc.cancel || tc.scannerError,
-				failWrite: tc.failWrite, writeErr: errors.New("downstream write failed"),
+				failAtByte: []int{0, len("event: "), strings.Index(sse, payload) + 1, len(sse) - 1}[tc.failWrite], writeErr: errors.New("downstream write failed"),
 			}
 			if tc.cancel {
 				writer.cancel = cancel

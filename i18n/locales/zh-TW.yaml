@@ -52,6 +52,12 @@ relay.access_token_unsupported: "暫不支援使用 access token"
 relay.request_rejected: "請求被策略拒絕"
 relay.request_plugin_failed: "請求處理插件執行失敗"
 relay.response_rejected: "回覆被策略中止"
+relay.response_not_found: "找不到該回應"
+relay.response_channel_unavailable: "該回應所屬的渠道無法使用"
+relay.response_binding_unavailable: "暫時無法查詢該回應的渠道綁定"
+relay.responses_ended_before_output: "上游 Responses 串流在輸出前已結束"
+relay.responses_stream_failed: "上游 Responses 串流失敗"
+relay.upstream_overloaded: "上游服務暫時過載"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}的初始令牌"

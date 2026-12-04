@@ -36,6 +36,7 @@ type ChannelPin struct {
 type ChannelFilterKind string
 
 const (
+	FilterExcludeChannels    ChannelFilterKind = "exclude_channels"
 	FilterRequestPath        ChannelFilterKind = "request_path"
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
@@ -44,6 +45,7 @@ const (
 
 type ChannelFilter struct {
 	Kind                   ChannelFilterKind
+	ExcludedIDs            map[int]struct{}
 	RequestPath            string
 	TaskPluginKey          string
 	TaskPluginKeys         []string
@@ -51,6 +53,14 @@ type ChannelFilter struct {
 	// TaskPluginRelayOnly excludes endpoint candidates after an ordinary relay
 	// channel wins selection, so retries keep using the same protocol handler.
 	TaskPluginRelayOnly bool
+}
+
+func ExcludeChannels(ids []int) ChannelFilter {
+	excluded := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		excluded[id] = struct{}{}
+	}
+	return ChannelFilter{Kind: FilterExcludeChannels, ExcludedIDs: excluded}
 }
 
 type ChannelConstraints struct {

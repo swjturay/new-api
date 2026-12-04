@@ -21,6 +21,26 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
+	if err.GetErrorCode() == ErrorCodePreOutputOverload {
+		if c.Writer.Written() || c.Request.Context().Err() != nil {
+			return PolicyDecision{Action: "stop", Reason: "response_started_or_client_gone", Source: "system"}
+		}
+		if common.GetContextKeyString(c, constant.ContextKeyPreviousResponseID) != "" || common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) != 0 {
+			return PolicyDecision{Action: "stop", Reason: "responses_continuation", Source: "routing"}
+		}
+		if common.GetContextKeyInt(c, constant.ContextKeyPreOutputSwitches) >= MaxPreOutputSwitches {
+			return PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "routing"}
+		}
+		if _, pinned, _ := GetChannelConstraints(c).ResolvedPin(); pinned {
+			return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
+		}
+		if !ShouldSkipRetryAfterChannelAffinityFailure(c) {
+			return PolicyDecision{Action: "retry", Reason: "pre_output_overload", Source: "routing"}
+		}
+	}
+	if common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) > 0 {
+		return PolicyDecision{Action: "stop", Reason: "responses_continuation", Source: "routing"}
+	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource
 		if source == "" {
@@ -66,7 +86,9 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
-	if ShouldDisableChannel(err) && channelError.AutoBan {
+	if err.GetErrorCode() == ErrorCodePreOutputOverload {
+		channelCooldowns.Set(channelError.ChannelId, true)
+	} else if ShouldDisableChannel(err) && channelError.AutoBan {
 		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 		gopool.Go(func() {
 			DisableChannel(channelError, reason)

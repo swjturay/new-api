@@ -60,6 +60,12 @@ const (
 	MsgRelayRequestRejected              = "relay.request_rejected"
 	MsgRelayRequestPluginFailed          = "relay.request_plugin_failed"
 	MsgRelayResponseRejected             = "relay.response_rejected"
+	MsgRelayResponseNotFound             = "relay.response_not_found"
+	MsgRelayResponseChannelUnavailable   = "relay.response_channel_unavailable"
+	MsgRelayResponseBindingUnavailable   = "relay.response_binding_unavailable"
+	MsgRelayResponsesEndedBeforeOutput   = "relay.responses_ended_before_output"
+	MsgRelayResponsesStreamFailed        = "relay.responses_stream_failed"
+	MsgRelayUpstreamOverloaded           = "relay.upstream_overloaded"
 )
 
 // Emails and the name of the token created at registration, in the

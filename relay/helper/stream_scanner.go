@@ -55,10 +55,11 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
-func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
+func SetUpstreamEventStreamHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
 	}
+	SetEventStreamHeaders(c)
 	// codex
 	for _, name := range []string{"X-Reasoning-Included", "X-Codex-Turn-State"} {
 		values := resp.Header.Values(name)
@@ -118,6 +119,16 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+	scanStream(c, resp, info, false, dataHandler)
+}
+
+// ResponsesFrameScanner delivers wire frames (including comments) to the
+// pre-output gate. The gate owns headers and enables pings on commit.
+func ResponsesFrameScanner(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, handle func(string, *StreamResult)) {
+	scanStream(c, resp, info, true, handle)
+}
+
+func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, wireFrames bool, dataHandler func(string, *StreamResult)) {
 
 	if resp == nil || dataHandler == nil {
 		return
@@ -125,9 +136,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	// Finish the request keepalive before changing headers. The scanner owns
 	// subsequent ping and data writes through its shared write mutex.
-	if writer := keepAliveWriter(c); writer != nil {
-		writer.stop()
-	}
+	StopStreamKeepAlive(c)
 
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
@@ -135,6 +144,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	ctx, cancel := context.WithCancel(context.Background())
 
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	if streamingTimeout <= 0 {
+		streamingTimeout = 5 * time.Minute
+	}
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
@@ -190,9 +202,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	defer cleanup()
 
 	scanner.Split(bufio.ScanLines)
-	if !info.BufferResponsesStream() {
-		copyCodexSSEHeaders(c, resp)
-		SetEventStreamHeaders(c)
+	if wireFrames {
+		scanner.Split(splitResponsesFrames())
+	} else if !info.BufferResponsesStream() {
+		SetUpstreamEventStreamHeaders(c, resp)
 	}
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)
@@ -225,7 +238,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					func() {
 						writeMutex.Lock()
 						defer writeMutex.Unlock()
-						err = PingData(c)
+						if !wireFrames || (info.IsStream && c.Writer.Written()) {
+							err = PingData(c)
+						}
 					}()
 					if err != nil {
 						logger.LogError(c, common.LogText("ping data error: %s", err.Error()))
@@ -305,15 +320,18 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			data := scanner.Text()
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
-			data, hasDataPrefix := strings.CutPrefix(data, "data:")
-			data = strings.TrimSpace(data)
-			if !hasDataPrefix && data != "[DONE]" {
-				continue
+			done := false
+			if wireFrames {
+				done = strings.Contains(data, "[DONE]") && (strings.TrimSpace(data) == "[DONE]" || ResponsesSSEData(data) == "[DONE]")
+			} else {
+				line, prefixed := strings.CutPrefix(data, "data:")
+				data = strings.TrimSpace(line)
+				done = data == "[DONE]"
+				if (!prefixed && !done) || data == "" {
+					continue
+				}
 			}
-			if data == "" {
-				continue
-			}
-			if data != "[DONE]" {
+			if !done {
 				info.SetFirstResponseTime()
 				info.ReceivedResponseCount++
 
