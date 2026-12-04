@@ -1,6 +1,8 @@
 package router
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -12,36 +14,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func SetRelayRouter(router *gin.Engine) {
+func SetRelayRouter(router *gin.Engine, frontend ...gin.HandlerFunc) {
 	router.Use(middleware.CORS())
 	router.Use(middleware.DecompressRequestMiddleware())
 	router.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	router.Use(middleware.StatsMiddleware())
+	usage := gin.HandlersChain{middleware.RouteTag("relay"), middleware.CriticalRateLimit(), middleware.TokenAuthReadOnly(), controller.CompatibleUsage}
+	router.GET("/v1/usage", usage...)
+	registerDashboardAlias(router, "/usage", "/v1/usage", frontend, usage)
 	// https://platform.openai.com/docs/api-reference/introduction
-	modelsRouter := router.Group("/v1/models")
-	modelsRouter.Use(middleware.RouteTag("relay"))
-	modelsRouter.Use(middleware.TokenAuth())
-	{
-		modelsRouter.GET("", func(c *gin.Context) {
-			switch {
-			case c.GetHeader("x-api-key") != "" && c.GetHeader("anthropic-version") != "":
-				controller.ListModels(c, constant.ChannelTypeAnthropic)
-			case c.GetHeader("x-goog-api-key") != "" || c.Query("key") != "": // 单独的适配
-				controller.ListModels(c, constant.ChannelTypeGemini)
-			default:
-				controller.ListModels(c, constant.ChannelTypeOpenAI)
-			}
-		})
-
-		modelsRouter.GET("/:model", func(c *gin.Context) {
-			switch {
-			case c.GetHeader("x-api-key") != "" && c.GetHeader("anthropic-version") != "":
-				controller.RetrieveModel(c, constant.ChannelTypeAnthropic)
-			default:
-				controller.RetrieveModel(c, constant.ChannelTypeOpenAI)
-			}
-		})
-	}
+	modelAuth := gin.HandlersChain{middleware.RouteTag("relay"), middleware.TokenAuth()}
+	registerRelayRoute(router, http.MethodGet, "/v1/models", append(modelAuth, listRelayModels), "/backend-api/codex/models")
+	registerDashboardAlias(router, "/models", "/v1/models", frontend, append(modelAuth, listRelayModels))
+	registerRelayRoute(router, http.MethodGet, "/v1/models/:model", append(modelAuth, retrieveRelayModel))
+	registerDashboardAlias(router, "/models/:model", "/v1/models/:model", frontend, append(modelAuth, retrieveRelayModel))
 
 	geminiRouter := router.Group("/v1beta/models")
 	geminiRouter.Use(middleware.RouteTag("relay"))
@@ -68,16 +54,18 @@ func SetRelayRouter(router *gin.Engine) {
 	{
 		playgroundRouter.POST("/chat/completions", controller.Playground)
 	}
-	relayV1Router := router.Group("/v1")
-	relayV1Router.Use(middleware.RouteTag("relay"))
-	relayV1Router.Use(middleware.SystemPerformanceCheck())
-	relayV1Router.Use(middleware.TokenAuth())
-	{
-		// Responses WebSocket route. Channel selection happens after the first
-		// response.create event; each event runs the ordinary request limiter.
-		relayV1Router.GET("/responses", controller.ResponsesWebSocket)
-	}
-	relayV1Router.Use(middleware.ModelRequestRateLimit())
+	relayAuth := gin.HandlersChain{middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth()}
+	// WebSocket events apply their own limiter after the handshake.
+	registerRelayRoute(router, http.MethodGet, "/v1/responses", append(relayAuth, controller.ResponsesWebSocket), "/responses", "/backend-api/codex/responses")
+	limited := slices.Concat(relayAuth, gin.HandlersChain{middleware.ModelRequestRateLimit()})
+	registerRelayRoute(router, http.MethodPost, "/v1/messages/count_tokens", append(limited, controller.CountClaudeTokens), "/messages/count_tokens")
+	distributed := slices.Concat(limited, gin.HandlersChain{middleware.Distribute()})
+	registerRelayRoute(router, http.MethodPost, "/v1/messages", append(distributed, relayFormat(types.RelayFormatClaude)), "/messages")
+	registerRelayRoute(router, http.MethodPost, "/v1/chat/completions", append(distributed, relayFormat(types.RelayFormatOpenAI)), "/chat/completions")
+	registerRelayRoute(router, http.MethodPost, "/v1/responses/compact", append(distributed, relayFormat(types.RelayFormatOpenAIResponsesCompaction)), "/responses/compact", "/backend-api/codex/responses/compact")
+	registerRelayRoute(router, http.MethodPost, "/v1/alpha/search", append(distributed, relayFormat(types.RelayFormatOpenAIAlphaSearch)), "/alpha/search", "/backend-api/codex/alpha/search")
+
+	relayV1Router := router.Group("/v1", limited...)
 	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
@@ -91,31 +79,9 @@ func SetRelayRouter(router *gin.Engine) {
 		httpRouter := relayV1Router.Group("")
 		httpRouter.Use(middleware.Distribute())
 
-		// claude related routes
-		// TODO: /messages/count_tokens is disabled. The current controller.CountClaudeTokens
-		// httpRouter.POST("/messages/count_tokens", controller.CountClaudeTokens)
-		httpRouter.POST("/messages", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatClaude)
-		})
-
-		// chat related routes
 		httpRouter.POST("/completions", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAI)
 		})
-		httpRouter.POST("/chat/completions", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatOpenAI)
-		})
-
-		// response related routes
-		httpRouter.POST("/responses/compact", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatOpenAIResponsesCompaction)
-		})
-
-		// alpha search related routes (Codex standalone web search)
-		httpRouter.POST("/alpha/search", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatOpenAIAlphaSearch)
-		})
-
 		// DeepSeek Search and Fetch API routes
 		httpRouter.POST("/tools/search", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
@@ -242,4 +208,65 @@ func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 		relayMjRouter.POST("/insight-face/swap", controller.RelayMidjourney)
 		relayMjRouter.POST("/submit/upload-discord-images", controller.RelayMidjourney)
 	}
+}
+
+func registerRelayRoute(router *gin.Engine, method, canonical string, handlers gin.HandlersChain, aliases ...string) {
+	router.Handle(method, canonical, handlers...)
+	for _, alias := range aliases {
+		router.Group("", middleware.CanonicalRelayPath(canonical)).Handle(method, alias, handlers...)
+	}
+}
+
+func relayFormat(format types.RelayFormat) gin.HandlerFunc {
+	return func(c *gin.Context) { controller.Relay(c, format) }
+}
+
+func listRelayModels(c *gin.Context) {
+	switch {
+	case c.GetHeader("x-api-key") != "" && c.GetHeader("anthropic-version") != "":
+		controller.ListModels(c, constant.ChannelTypeAnthropic)
+	case c.GetHeader("x-goog-api-key") != "" || c.Query("key") != "":
+		controller.ListModels(c, constant.ChannelTypeGemini)
+	default:
+		controller.ListModels(c, constant.ChannelTypeOpenAI)
+	}
+}
+
+func retrieveRelayModel(c *gin.Context) {
+	if c.GetHeader("x-api-key") != "" && c.GetHeader("anthropic-version") != "" {
+		controller.RetrieveModel(c, constant.ChannelTypeAnthropic)
+		return
+	}
+	controller.RetrieveModel(c, constant.ChannelTypeOpenAI)
+}
+
+// A browser navigation runs the ordinary frontend middleware on the original
+// path. API requests enter the canonical relay chain with the Gin parameters intact.
+func registerDashboardAlias(router *gin.Engine, alias, canonical string, frontend, api gin.HandlersChain) {
+	handlers := gin.HandlersChain{func(c *gin.Context) {
+		c.Writer.Header().Add("Vary", "Accept, Authorization, x-api-key, x-goog-api-key")
+		headers := c.Request.Header
+		hasCredential := len(headers.Values("Authorization")) > 0 || len(headers.Values("x-api-key")) > 0
+		query := c.Request.URL.Query()
+		modelClient := alias != "/usage" && (len(headers.Values("x-goog-api-key")) > 0 || query.Has("key") || query.Has("client_version"))
+		if !hasCredential && !modelClient && prefersDashboardPage(headers.Get("Accept")) {
+			c.Set("dashboard_navigation", true)
+		}
+	}}
+	for _, h := range frontend {
+		handlers = append(handlers, func(c *gin.Context) {
+			if c.GetBool("dashboard_navigation") {
+				h(c)
+			}
+		})
+	}
+	handlers = append(handlers, func(c *gin.Context) {
+		if c.GetBool("dashboard_navigation") {
+			if len(frontend) == 0 {
+				c.Status(http.StatusNotFound)
+			}
+			c.Abort()
+		}
+	}, middleware.CanonicalRelayPath(canonical))
+	router.GET(alias, append(handlers, api...)...)
 }

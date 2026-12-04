@@ -187,6 +187,33 @@ func (c *ClaudeMessage) ParseContent() ([]ClaudeMediaMessage, error) {
 	return kitutil.Any2Type[[]ClaudeMediaMessage](c.Content)
 }
 
+// TokenCountBlocks preserves search-result titles and string sources. Media
+// blocks use a different, object-shaped source for images and documents.
+func (c *ClaudeMessage) TokenCountBlocks() ([]ClaudeMediaMessage, error) {
+	type block struct {
+		ClaudeMediaMessage
+		Source json.RawMessage `json:"source"`
+		Title  string          `json:"title"`
+	}
+	blocks, err := kitutil.Any2Type[[]block](c.Content)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]ClaudeMediaMessage, 0, len(blocks))
+	for _, block := range blocks {
+		media := block.ClaudeMediaMessage
+		if media.Type == "search_result" {
+			media.Content = []any{block.Title, block.Source, media.Content}
+		} else if len(block.Source) > 0 {
+			if err := kitutil.Unmarshal(block.Source, &media.Source); err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, media)
+	}
+	return result, nil
+}
+
 type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
@@ -335,11 +362,26 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 			continue
 		}
 
-		content, _ := message.ParseContent()
+		content, _ := message.TokenCountBlocks()
 		for _, media := range content {
 			switch media.Type {
 			case "text":
 				texts = append(texts, media.GetText())
+			case "thinking":
+				if media.Thinking != nil {
+					texts = append(texts, *media.Thinking)
+				}
+			case "document":
+				if media.Source == nil {
+					continue
+				}
+				if media.Source.Type == "text" {
+					if text, ok := media.Source.Data.(string); ok {
+						texts = append(texts, text)
+					}
+				} else {
+					fileMeta = append(fileMeta, &types.FileMeta{FileType: types.FileTypeFile, Source: media.ToFileSource()})
+				}
 			case "image":
 				if source := media.ToFileSource(); source != nil {
 					fileMeta = append(fileMeta, &types.FileMeta{
@@ -347,7 +389,10 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						Source:   source,
 					})
 				}
-			case "tool_use":
+			case "tool_use", "server_tool_use", "mcp_tool_use":
+				if media.ServerName != "" {
+					texts = append(texts, media.ServerName)
+				}
 				if media.Name != "" {
 					texts = append(texts, media.Name)
 				}
@@ -355,14 +400,19 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					b, _ := kitutil.Marshal(media.Input)
 					texts = append(texts, string(b))
 				}
-			case "tool_result":
+			case "web_search_tool_result", "search_result":
+				// Search results have provider-specific fields (titles, URLs and snippets).
+				b, _ := kitutil.Marshal(media.Content)
+				texts = append(texts, string(b))
+			case "tool_result", "mcp_tool_result":
 				// Count tool output as the text the model reads; JSON-encoding it
 				// would escape newlines and quotes and count image base64 as text.
 				if media.IsStringContent() {
 					texts = append(texts, media.GetStringContent())
 					break
 				}
-				for _, part := range media.ParseMediaContent() {
+				parts, _ := (&ClaudeMessage{Content: media.Content}).TokenCountBlocks()
+				for _, part := range parts {
 					if source := part.ToFileSource(); source != nil {
 						fileType := types.FileTypeFile
 						if part.Type == "image" {

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"slices"
@@ -275,6 +276,30 @@ func ListModels(c *gin.Context, modelType int) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)
+	}
+
+	version := c.Query("client_version")
+	original := common.GetContextKeyString(c, constant.ContextKeyOriginalRequestPath)
+	if original == "/backend-api/codex/models" || (c.Request.URL.Path == "/v1/models" && modelType == constant.ChannelTypeOpenAI && version != "") {
+		body, err := service.CodexManifest(c.Request.Context(), ownerGroups, userModelNames, version, advancedCustomModelListRequest)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		tag := fmt.Sprintf("\"%x\"", sha256.Sum256(body))
+		c.Header("ETag", tag)
+		c.Header("Cache-Control", "private, no-cache")
+		for _, header := range c.Request.Header.Values("If-None-Match") {
+			for value := range strings.SplitSeq(header, ",") {
+				value = strings.TrimPrefix(strings.TrimSpace(value), "W/")
+				if value == "*" || value == tag || value == tag[1:len(tag)-1] {
+					c.Status(http.StatusNotModified)
+					return
+				}
+			}
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+		return
 	}
 
 	ownerByModel := map[string]string{}

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
@@ -31,14 +32,21 @@ func SetUpLogger(server *gin.Engine) {
 			if tag == "" {
 				tag = "web"
 			}
+			loggedURL := *param.Request.URL
+			original, aliased := param.Keys[string(constant.ContextKeyOriginalRequestPath)].(string)
+			if aliased {
+				loggedURL.Path, loggedURL.RawPath = original, ""
+			}
 			path := param.Path
 			// OAuth callbacks carry one-time codes and state in the query string.
 			// Redact the log value only; the handler still needs the original query.
 			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
 				path, _, _ = strings.Cut(path, "?")
-			} else if param.Request.URL.RawQuery != "" {
-				query := param.Request.URL.Query().Encode()
-				path = param.Request.URL.EscapedPath() + relaycommon.SanitizeURLForLog("?"+query)
+			} else if loggedURL.RawQuery != "" {
+				query := loggedURL.Query().Encode()
+				path = loggedURL.EscapedPath() + relaycommon.SanitizeURLForLog("?"+query)
+			} else if aliased {
+				path = loggedURL.EscapedPath()
 			} else {
 				// param.Path keeps the query the request arrived with, including a
 				// credential a handler took out of it, as the Gemini API routes do

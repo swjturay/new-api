@@ -13,6 +13,13 @@ func TestPath2RelayMode(t *testing.T) {
 	}{
 		{path: "/v1/alpha/search", want: RelayModeAlphaSearch},
 		{path: "/v1/alpha/search?foo=1", want: RelayModeAlphaSearch},
+		{path: "/backend-api/codex/responses/compact", want: RelayModeResponsesCompact},
+		{path: "/responses?stream=true", want: RelayModeResponses},
+		{path: "/alpha/search", want: RelayModeAlphaSearch},
+		{path: "/models/test", want: RelayModeGemini},
+		{path: "/images/generations", want: RelayModeImagesGenerations},
+		{path: "/images/edits", want: RelayModeImagesEdits},
+		{path: "/chat/completions", want: RelayModeChatCompletions},
 		{path: "/v1/tools/search", want: RelayModeToolsSearch},
 		{path: "/v1/tools/fetch", want: RelayModeToolsFetch},
 	}

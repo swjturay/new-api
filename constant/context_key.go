@@ -7,10 +7,12 @@ const (
 	ContextKeyPromptTokens    ContextKey = "prompt_tokens"
 	ContextKeyEstimatedTokens ContextKey = "estimated_tokens"
 
-	ContextKeyOriginalModel    ContextKey = "original_model"
-	ContextKeyRequestStartTime ContextKey = "request_start_time"
+	ContextKeyOriginalRequestPath ContextKey = "original_request_path"
+	ContextKeyOriginalModel       ContextKey = "original_model"
+	ContextKeyRequestStartTime    ContextKey = "request_start_time"
 
 	/* token related keys */
+	ContextKeyReadOnlyToken          ContextKey = "read_only_token"
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
 	ContextKeyTokenKey               ContextKey = "token_key"
 	ContextKeyTokenId                ContextKey = "token_id"

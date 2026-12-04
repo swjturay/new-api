@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -46,7 +47,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			gzipReader, err := gzip.NewReader(origBody)
 			if err != nil {
 				_ = origBody.Close()
-				c.AbortWithStatus(http.StatusBadRequest)
+				abortInvalidContentEncoding(c)
 				return
 			}
 			// Replace the request body with the decompressed data, and enforce a max size (post-decompression).
@@ -81,7 +82,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			)
 			if err != nil {
 				_ = origBody.Close()
-				c.AbortWithStatus(http.StatusBadRequest)
+				abortInvalidContentEncoding(c)
 				return
 			}
 			c.Request.Body = wrapMaxBytes(&readCloser{
@@ -104,4 +105,12 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		// Continue processing the request
 		c.Next()
 	}
+}
+
+func abortInvalidContentEncoding(c *gin.Context) {
+	if isClaudeTokenCount(c) {
+		AbortWithClaudeError(c, http.StatusBadRequest, i18n.T(c, i18n.MsgInvalidCompressedBody))
+		return
+	}
+	c.AbortWithStatus(http.StatusBadRequest)
 }

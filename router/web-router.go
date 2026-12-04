@@ -2,7 +2,9 @@ package router
 
 import (
 	"embed"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,11 +20,11 @@ type WebAssets struct {
 	IndexPage []byte
 }
 
-func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
+func webFallback(assets WebAssets, pluginDispatcher gin.HandlerFunc) gin.HandlersChain {
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
-	router.NoRoute(
+	return gin.HandlersChain{
 		pluginDispatcher,
 		middleware.RouteTag("web"),
 		func(c *gin.Context) {
@@ -43,5 +45,31 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 			c.Header("Cache-Control", "no-cache")
 			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
 		},
-	)
+	}
+}
+
+// A wildcard from a CLI is enough to accept JSON. Browsers explicitly
+// advertise HTML, sometimes alongside other representations.
+func prefersDashboardPage(accept string) bool {
+	var htmlQuality, jsonQuality float64
+	for item := range strings.SplitSeq(accept, ",") {
+		media, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err != nil {
+			continue
+		}
+		quality := 1.0
+		if q, ok := params["q"]; ok {
+			quality, err = strconv.ParseFloat(q, 64)
+			if err != nil || quality < 0 || quality > 1 {
+				continue
+			}
+		}
+		switch media {
+		case "text/html":
+			htmlQuality = max(htmlQuality, quality)
+		case "application/json":
+			jsonQuality = max(jsonQuality, quality)
+		}
+	}
+	return htmlQuality > 0 && htmlQuality >= jsonQuality
 }

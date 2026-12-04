@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -292,30 +294,104 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 func CountClaudeTokens(c *gin.Context) {
 	request, err := helper.GetAndValidateClaudeRequest(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"type": "error",
-			"error": gin.H{
-				"type":    "invalid_request_error",
-				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
-			},
-		})
+		status := http.StatusBadRequest
+		if common.IsRequestBodyTooLargeError(err) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		middleware.AbortWithClaudeError(c, status, err.Error())
+		return
+	}
+	for index, message := range request.Messages {
+		if index > 0 && message.Role == "system" {
+			var config dto.OutputConfigForEffort
+			blocks, isArray := message.Content.([]any)
+			empty := message.Content == "" || isArray && len(blocks) == 0
+			if empty && common.Unmarshal(message.OutputConfig, &config) == nil && strings.TrimSpace(config.Effort) != "" {
+				continue
+			}
+		}
+		if message.Role != "user" && message.Role != "assistant" {
+			middleware.AbortWithClaudeError(c, http.StatusBadRequest, i18n.T(c, i18n.MsgCountTokensInvalidRole))
+			return
+		}
+		if !validClaudeCountContent(message) {
+			middleware.AbortWithClaudeError(c, http.StatusBadRequest, i18n.T(c, i18n.MsgCountTokensInvalidContent))
+			return
+		}
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+		allowed, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+		if !middleware.TokenModelLimitAllows(allowed, request.Model) {
+			middleware.AbortWithClaudeError(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenModelForbidden, map[string]any{"Model": request.Model}))
+			return
+		}
+	}
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	groups := []string{group}
+	if group == "auto" {
+		groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	}
+	var ability model.Ability
+	result := model.DB.WithContext(c.Request.Context()).Select("channel_id").Where(map[string]any{
+		"group": groups, "enabled": true, "model": []string{request.Model, ratio_setting.RoutingMatchModelName(request.Model)},
+	}).Limit(1).Find(&ability)
+	if result.Error != nil {
+		middleware.AbortWithClaudeError(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgCountTokensFailed))
+		return
+	}
+	if result.RowsAffected == 0 {
+		middleware.AbortWithClaudeError(c, http.StatusNotFound, i18n.T(c, i18n.MsgDistributorModelNotFound, map[string]any{"Model": request.Model}))
 		return
 	}
 
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, request.Model)
 	info := relaycommon.GenRelayInfoClaude(c, request)
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"type": "error",
-			"error": gin.H{
-				"type":    "api_error",
-				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
-			},
-		})
+		middleware.AbortWithClaudeError(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgCountTokensFailed))
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"input_tokens": inputTokens})
+}
+
+// Check the client JSON shape before counting. Parsing a malformed block into a
+// zero-valued DTO would otherwise silently omit it from the token estimate.
+func validClaudeCountContent(message dto.ClaudeMessage) bool {
+	if message.IsStringContent() {
+		return true
+	}
+	blocks, err := message.TokenCountBlocks()
+	if err != nil || len(blocks) == 0 {
+		return false
+	}
+	for _, block := range blocks {
+		switch block.Type {
+		case "":
+			return false
+		case "text":
+			if block.Text == nil {
+				return false
+			}
+		case "thinking":
+			if block.Thinking == nil {
+				return false
+			}
+		case "image", "document":
+			if block.Source == nil || block.Source.Type == "" {
+				return false
+			}
+		case "tool_use":
+			if block.Name == "" || block.Id == "" || block.Input == nil {
+				return false
+			}
+		case "tool_result":
+			if block.ToolUseId == "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 var upgrader = websocket.Upgrader{

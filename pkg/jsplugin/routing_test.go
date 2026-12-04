@@ -369,17 +369,17 @@ func TestRegistryRetainsIncumbentWhenUpdatedPluginConflicts(t *testing.T) {
 
 func TestRegistryAdmitsNewConflictsInDeterministicKeyOrder(t *testing.T) {
 	registry := NewRegistry()
-	alpha := mustCompileRoutingPlugin(t, "alpha", 0, `["shared-model"]`, "", "")
+	alpha := mustCompileRoutingPlugin(t, "alpha-plugin", 0, `["shared-model"]`, "", "")
 	beta := mustCompileRoutingPlugin(t, "beta", 0, `["SHARED-MODEL"]`, "", "")
 
 	require.NoError(t, registry.ReplaceOverrides([]*LoadedPlugin{beta, alpha}))
 
-	active, ok := registry.Get("alpha")
+	active, ok := registry.Get("alpha-plugin")
 	require.True(t, ok)
 	assert.Same(t, alpha, active)
 	_, betaActive := registry.Get("beta")
 	assert.False(t, betaActive)
-	assert.Contains(t, registry.RoutingErrors()["beta"], `model "SHARED-MODEL" conflicts with plugin alpha`)
+	assert.Contains(t, registry.RoutingErrors()["beta"], `model "SHARED-MODEL" conflicts with plugin alpha-plugin`)
 }
 
 func TestRegistryPublishesHealthyUpdateAlongsideRejectedUpdate(t *testing.T) {
@@ -550,6 +550,7 @@ func TestRoutingGenerationServesDeclaredRoutesAndKeyCopies(t *testing.T) {
 		{method: "GET", path: "/suno/fetch/:task_id", type: "query", render: "status"},
 	],`, native)
 	alpha := mustCompileRoutingPlugin(t, "shared-alpha", 0, `["probe-model"]`, `routes: [
+		{method: "GET", path: "/images/jobs", type: "query", render: "status"},
 		{method: "GET", path: "/probe/jobs/:task_id", type: "query", render: "status"},
 		{method: "GET", path: "/probe/files/*rest", type: "query", render: "status", taskIdParam: "file_id"},
 	],`, native)
@@ -561,6 +562,8 @@ func TestRoutingGenerationServesDeclaredRoutesAndKeyCopies(t *testing.T) {
 	require.Empty(t, registry.RoutingErrors())
 	generation := registry.Generation()
 
+	_, ok := generation.LookupDeclaredRoute("GET", "/images/jobs")
+	require.True(t, ok)
 	vendorPath, ok := generation.LookupDeclaredRoute("GET", "/api/v1/tasks/:id")
 	require.True(t, ok)
 	assert.False(t, vendorPath.Pinned)

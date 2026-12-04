@@ -55,6 +55,19 @@ const (
 )
 
 func Path2RelayMode(path string) int {
+	alias, _, _ := strings.Cut(path, "?")
+	switch alias {
+	case "/backend-api/codex/responses", "/backend-api/codex/responses/compact", "/backend-api/codex/alpha/search", "/backend-api/codex/models":
+		path = "/v1" + strings.TrimPrefix(alias, "/backend-api/codex")
+	case "/responses", "/responses/compact", "/alpha/search", "/models", "/chat/completions", "/images/generations", "/images/edits", "/messages", "/messages/count_tokens":
+		path = "/v1" + alias
+	default:
+		if strings.HasPrefix(alias, "/backend-api/codex/responses/") {
+			path = "/v1" + strings.TrimPrefix(alias, "/backend-api/codex")
+		} else if strings.HasPrefix(alias, "/models/") || strings.HasPrefix(alias, "/responses/") {
+			path = "/v1" + alias
+		}
+	}
 	relayMode := RelayModeUnknown
 	if strings.HasPrefix(path, "/v1/chat/completions") || strings.HasPrefix(path, "/pg/chat/completions") {
 		relayMode = RelayModeChatCompletions

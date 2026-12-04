@@ -33,6 +33,7 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 		{"/v1/models?key=bad%ZZ", "/v1/models?"},
 		{"/v1/models?alt=sse&api-version=2024-02-01", "/v1/models?alt=sse&api-version=2024-02-01"},
 		{"/v1/models", "/v1/models"},
+		{"/models?key=secret", "/models?key=%2A%2A%2Amasked%2A%2A%2A"},
 		{"/%61pi/oauth/test?code=secret&state=secret", "/api/oauth/test"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
@@ -42,6 +43,7 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 			SetUpLogger(router)
 			request := httptest.NewRequest(http.MethodGet, tc.target, nil)
 			originalURL := *request.URL
+			router.GET("/models", CanonicalRelayPath("/v1/models"), func(c *gin.Context) { c.Status(http.StatusUnauthorized) })
 			router.NoRoute(func(c *gin.Context) {
 				assert.Equal(t, originalURL, *c.Request.URL)
 				assert.Equal(t, tc.target, c.Request.RequestURI)
@@ -54,6 +56,9 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 			_, loggedPath, found := strings.Cut(strings.TrimSuffix(output.String(), "\n"), "GET ")
 			require.True(t, found)
 			assert.Equal(t, tc.loggedPath, loggedPath)
+			if originalURL.Path == "/models" {
+				originalURL.Path = "/v1/models"
+			}
 			assert.Equal(t, originalURL, *request.URL)
 			assert.Equal(t, tc.target, request.RequestURI)
 		})

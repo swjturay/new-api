@@ -460,6 +460,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		key := c.Request.Header.Get("Authorization")
 		if key == "" {
+			if apiKey := c.GetHeader("x-api-key"); apiKey != "" {
+				key = "Bearer " + apiKey
+				c.Request.Header.Set("Authorization", key)
+			}
+		}
+		if key == "" {
 			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenNotProvided)))
 			c.Abort()
 			return
@@ -524,6 +530,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 
+		common.SetContextKey(c, constant.ContextKeyReadOnlyToken, token)
 		c.Set("id", token.UserId)
 		c.Set("token_id", token.Id)
 		c.Set("token_key", token.Key)
@@ -535,18 +542,19 @@ func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
-		// 检查path包含/v1/messages 或 /v1/models
-		if strings.Contains(c.Request.URL.Path, "/v1/messages") || strings.Contains(c.Request.URL.Path, "/v1/models") {
+		path := c.Request.URL.Path
+		rootModels := path == "/models" || strings.HasPrefix(path, "/models/")
+		if rootModels || path == "/messages" || path == "/messages/count_tokens" ||
+			strings.Contains(path, "/v1/messages") || strings.Contains(path, "/v1/models") {
 			anthropicKey := c.Request.Header.Get("x-api-key")
 			if anthropicKey != "" {
 				c.Request.Header.Set("Authorization", "Bearer "+anthropicKey)
 			}
 		}
 		// gemini api 从query中获取key
-		if c.Request.URL.Path == "/v1/models" ||
+		if rootModels || path == "/v1/models" || strings.HasPrefix(path, "/v1/models/") ||
 			strings.HasPrefix(c.Request.URL.Path, "/v1beta/models") ||
-			strings.HasPrefix(c.Request.URL.Path, "/v1beta/openai/models") ||
-			strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
+			strings.HasPrefix(c.Request.URL.Path, "/v1beta/openai/models") {
 			skKey := c.Query("key")
 			if skKey != "" {
 				c.Request.Header.Set("Authorization", "Bearer "+skKey)

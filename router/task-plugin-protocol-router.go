@@ -18,7 +18,18 @@ func SetTaskPluginProtocolRouter(router *gin.Engine) {
 				if err != nil {
 					panic(err)
 				}
-				router.Handle(method, operation.Path, handlers...)
+				var aliases []string
+				switch protocol.Name + "." + operation.Name {
+				case "openai_responses.create":
+					aliases = []string{"/responses", "/backend-api/codex/responses"}
+				case "openai_responses.retrieve":
+					aliases = []string{"/responses/:response_id", "/backend-api/codex/responses/:response_id"}
+				case "openai_image.generate":
+					aliases = []string{"/images/generations"}
+				case "openai_image.edit":
+					aliases = []string{"/images/edits"}
+				}
+				registerRelayRoute(router, method, operation.Path, handlers, aliases...)
 			}
 		}
 	}

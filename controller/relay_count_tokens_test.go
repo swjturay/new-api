@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +34,9 @@ func TestCountClaudeTokensReturnsInputTokensWhenRelayCountingDisabled(t *testing
 		}`),
 	)
 	ctx.Request.Header.Set("Content-Type", "application/json")
-	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gemini-3.6-flash")
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "gemini-3.6-flash", ChannelId: 1, Enabled: true}).Error)
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "default")
 
 	CountClaudeTokens(ctx)
 

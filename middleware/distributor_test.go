@@ -509,7 +509,7 @@ func TestNoAvailableChannelMessageWithoutPlugin(t *testing.T) {
 
 func TestSharedEndpointRebindsToSelectedType61Plugin(t *testing.T) {
 	registry := jsplugin.NewRegistry()
-	for _, key := range []string{"alpha", "beta"} {
+	for _, key := range []string{"alpha-plugin", "beta"} {
 		source := strings.Replace(distributorEndpointPluginSource(key, 0), "channelTypes: [0],", "", 1)
 		_, err := registry.Register(source, jsplugin.Options{})
 		require.NoError(t, err)
@@ -520,10 +520,10 @@ func TestSharedEndpointRebindsToSelectedType61Plugin(t *testing.T) {
 	c, _ := gin.CreateTestContext(nil)
 	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: candidates[0].Plugin})
 	c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Generation: generation, Plugin: candidates[0].Plugin, Protocol: candidates[0].Protocol, Operation: candidates[0].Operation, Model: "task-model", Candidates: candidates})
-	c.Set("expected_task_plugin_key", "alpha")
+	c.Set("expected_task_plugin_key", "alpha-plugin")
 	channel := &model.Channel{Id: 2, Type: constant.ChannelTypeTaskPlugin}
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "unrelated"})
-	assert.False(t, channelMatchesExpectedTaskPlugin(c, channel, "alpha"))
+	assert.False(t, channelMatchesExpectedTaskPlugin(c, channel, "alpha-plugin"))
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "beta"})
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
 	assert.Equal(t, "beta", c.GetString("task_plugin_key"))
@@ -582,7 +582,7 @@ func TestChannelMatchesExpectedTaskPluginUsesNewAPIExtensions(t *testing.T) {
 
 func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	registry := jsplugin.NewRegistry()
-	for _, key := range []string{"alpha", "beta"} {
+	for _, key := range []string{"alpha-plugin", "beta"} {
 		source := strings.Replace(distributorEndpointPluginSource(key, 0), "channelTypes: [0],", "", 1)
 		_, err := registry.Register(source, jsplugin.Options{})
 		require.NoError(t, err)
@@ -604,18 +604,18 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 
 	channel := &model.Channel{Id: 3, Type: constant.ChannelTypeNewAPI}
 	channel.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"unrelated"}})
-	assert.False(t, channelMatchesExpectedTaskPlugin(pin("alpha"), channel, "alpha"))
+	assert.False(t, channelMatchesExpectedTaskPlugin(pin("alpha-plugin"), channel, "alpha-plugin"))
 
 	channel.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"beta"}})
-	c := pin("alpha")
+	c := pin("alpha-plugin")
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
 	assert.Equal(t, "beta", c.GetString("task_plugin_key"), "the only bound candidate executes")
 	assert.Equal(t, "beta", c.GetString("expected_task_plugin_key"))
 	assert.Equal(t, "beta", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
 
-	channel.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"alpha", "beta"}})
+	channel.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"alpha-plugin", "beta"}})
 	c = pin("beta")
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
-	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
-	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
+	assert.Equal(t, "alpha-plugin", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
+	assert.Equal(t, "alpha-plugin", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
 }

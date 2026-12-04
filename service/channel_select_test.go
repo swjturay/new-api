@@ -167,7 +167,7 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 
 func TestSharedType61IdentityFilterContainsAllCandidateKeys(t *testing.T) {
 	registry := jsplugin.NewRegistry()
-	for _, key := range []string{"alpha", "beta"} {
+	for _, key := range []string{"alpha-plugin", "beta"} {
 		_, err := registry.Register(channelSelectEndpointPluginSource(key, 0), jsplugin.Options{})
 		require.NoError(t, err)
 	}
@@ -176,11 +176,11 @@ func TestSharedType61IdentityFilterContainsAllCandidateKeys(t *testing.T) {
 	require.Len(t, candidates, 2)
 	c, _ := gin.CreateTestContext(nil)
 	c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Generation: generation, Plugin: candidates[0].Plugin, Candidates: candidates})
-	AppendTaskPluginIdentityFilter(c, "alpha")
+	AppendTaskPluginIdentityFilter(c, "alpha-plugin")
 	filters := GetChannelConstraints(c).Filters
 	require.Len(t, filters, 1)
-	assert.Equal(t, "alpha", filters[0].TaskPluginKey)
-	assert.Equal(t, []string{"alpha", "beta"}, filters[0].TaskPluginKeys)
+	assert.Equal(t, "alpha-plugin", filters[0].TaskPluginKey)
+	assert.Equal(t, []string{"alpha-plugin", "beta"}, filters[0].TaskPluginKeys)
 	assert.Empty(t, filters[0].TaskPluginChannelTypes)
 }
 

@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,6 +34,10 @@ func RelayPanicRecover() gin.HandlerFunc {
 func PanicRecover() gin.HandlerFunc {
 	return gin.CustomRecoveryWithWriter(common.ErrorLogWriter, func(c *gin.Context, err any) {
 		common.SysLog(common.LogText("panic detected: %v", err))
+		if isClaudeTokenCount(c) {
+			AbortWithClaudeError(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgCountTokensFailed))
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{
 				"message": fmt.Sprintf("Panic detected, error: %v. Please submit a issue here: https://github.com/Calcium-Ion/new-api", err),

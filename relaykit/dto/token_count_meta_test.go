@@ -51,15 +51,20 @@ func TestTokenCountMetaCountsAgentLoopContent(t *testing.T) {
 		},
 		{
 			name: "claude",
-			raw: `{"model":"m","max_tokens":1,"messages":[
-				{"role":"user","content":"show main.go"},
-				{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"read_file","input":{"path":"main.go"}}]},
+			raw: `{"model":"m","system":[{"type":"text","text":"Use tools."}],"messages":[
+				{"role":"user","content":[{"type":"text","text":"show main.go"},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"File documentation"}}]},
+				{"role":"assistant","content":[{"type":"thinking","thinking":"Inspect the file."},{"type":"tool_use","id":"c1","name":"read_file","input":{"path":"main.go"}}]},
 				{"role":"user","content":[
+					{"type":"server_tool_use","name":"hosted_search","input":{"query":"specific phrase"}},
+					{"type":"mcp_tool_use","server_name":"my-mcp","name":"fetch_doc","input":{"id":"selected"}},
+					{"type":"mcp_tool_result","content":[{"type":"text","text":"found mcp output"}]},
+					{"type":"web_search_tool_result","content":[{"type":"web_search_result","title":"Web hit"}]},
+					{"type":"search_result","source":"search-source","title":"Search title","content":[{"type":"text","text":"Search excerpt"}]},
 					{"type":"tool_result","tool_use_id":"c1","content":"package main\n\nfunc main() {\n\tprintln(\"hi\")\n}"},
 					{"type":"tool_result","tool_use_id":"c2","content":[{"type":"text","text":"screenshot taken"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + imageData + `"}}]}]}],
 				"tools":[{"name":"read_file","description":"Read a file","input_schema":{"type":"object","properties":{"path":{"type":"string"}}}}]}`,
 			request:   &ClaudeRequest{},
-			contains:  []string{"read_file", `{"path":"main.go"}`, toolOutput, "screenshot taken", "Read a file", `"properties":{"path":{"type":"string"}}`},
+			contains:  []string{"hosted_search", "specific phrase", "my-mcp", "fetch_doc", "selected", "found mcp output", "Web hit", "search-source", "Search title", "Search excerpt", "Use tools.", "File documentation", "Inspect the file.", "read_file", `{"path":"main.go"}`, toolOutput, "screenshot taken", "Read a file", `"properties":{"path":{"type":"string"}}`},
 			files:     1,
 			toolCount: 1,
 		},

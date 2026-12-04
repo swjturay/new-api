@@ -36,6 +36,13 @@ const (
 	MsgDistributorNoAvailableChannelTaskPlugin = "distributor.no_available_channel_task_plugin"
 	MsgDistributorInvalidParseModel            = "distributor.invalid_request_parse_model"
 
+	MsgCountTokensInvalidRole            = "relay.count_tokens_invalid_role"
+	MsgCountTokensInvalidContent         = "relay.count_tokens_invalid_content"
+	MsgCountTokensFailed                 = "relay.count_tokens_failed"
+	MsgUsageInvalidDays                  = "relay.usage_invalid_days"
+	MsgUsageInvalidDate                  = "relay.usage_invalid_date"
+	MsgUsageInvalidDateRange             = "relay.usage_invalid_date_range"
+	MsgInvalidCompressedBody             = "relay.invalid_compressed_body"
 	MsgQuotaUserInsufficient             = "quota.user_insufficient"
 	MsgQuotaPreConsumeInsufficient       = "quota.pre_consume_insufficient"
 	MsgQuotaSubscriptionInsufficient     = "quota.subscription_insufficient"

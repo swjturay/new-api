@@ -487,6 +487,19 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 	}
 	key = strings.TrimSpace(key)
 
+	url, headers, err := advancedCustomModelListRequest(channel, baseURL, key)
+	if err != nil {
+		return nil, sanitizeFetchModelsError(err, key)
+	}
+
+	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
+	if err != nil {
+		return nil, sanitizeFetchModelsError(err, key)
+	}
+	return parseOpenAIModelIDs(body)
+}
+
+func advancedCustomModelListRequest(channel *model.Channel, baseURL, key string) (string, http.Header, error) {
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,
 		RelayMode:      relayconstant.RelayModeUnknown,
@@ -502,17 +515,13 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 	adaptor := &advancedcustom.Adaptor{}
 	url, headers, err := adaptor.BuildModelListRequest(info)
 	if err != nil {
-		return nil, sanitizeFetchModelsError(err, key)
+		return "", nil, err
 	}
 	if err := applyFetchModelsHeaderOverrides(channel, key, headers); err != nil {
-		return nil, sanitizeFetchModelsError(err, key)
+		return "", nil, err
 	}
 
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
-	if err != nil {
-		return nil, sanitizeFetchModelsError(err, key)
-	}
-	return parseOpenAIModelIDs(body)
+	return url, headers, nil
 }
 
 // fetchProviderPluginUpstreamModelIDs lists the models of a channel through
