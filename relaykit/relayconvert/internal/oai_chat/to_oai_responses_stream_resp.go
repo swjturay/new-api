@@ -345,8 +345,8 @@ func ChatCompletionsStreamChunkToResponsesEvents(chunk *dto.ChatCompletionsStrea
 
 	events := state.ensureCreated()
 	for _, choice := range chunk.Choices {
-		if choice.Delta.GetReasoningContent() != "" {
-			events = append(events, state.appendReasoningDelta(choice.Delta.GetReasoningContent())...)
+		if reasoning := choice.Delta.GetReasoningContent(); reasoning != "" {
+			events = append(events, state.appendReasoningDelta(reasoning)...)
 		}
 		if choice.Delta.GetContentString() != "" {
 			events = append(events, state.appendTextDelta(choice.Delta.GetContentString())...)

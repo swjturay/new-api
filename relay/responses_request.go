@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -44,22 +43,22 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
 		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 	}
+	if err := applyReasoningCap(info, request); err != nil {
+		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+	}
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {
 		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if info.ShouldPassThroughRequestBody() {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 		}
-		if apiErr := requestplugin.PassThrough(c, info, storage); apiErr != nil {
-			return nil, nil, nil, apiErr
-		}
-		body := common.NewReplayableBodyReader(storage)
-		return adaptor, body, io.NopCloser(body), nil
+		body, closer, apiErr := passThroughBody(c, info, storage)
+		return adaptor, body, closer, apiErr
 	}
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
@@ -71,7 +70,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
-	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	jsonData, err = relaycommon.FilterConvertedRequestFields(jsonData, info.ChannelOtherSettings)
 	if err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
@@ -92,6 +91,10 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		}
 	}
 	// egress reads the body as it is sent, after the channel finalized it.
+	jsonData, err = finalizeRequestPolicy(info, jsonData)
+	if err != nil {
+		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+	}
 	if apiErr = requestplugin.Egress(c, info, jsonData); apiErr != nil {
 		return nil, nil, nil, apiErr
 	}

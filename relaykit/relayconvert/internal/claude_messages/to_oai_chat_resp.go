@@ -52,6 +52,7 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 		choice.Delta.Role = "assistant"
 	} else if claudeResponse.Type == "content_block_start" {
 		if claudeResponse.ContentBlock != nil {
+			choice.Delta.ReasoningContent = claudeResponse.ContentBlock.ThinkingText()
 			if claudeResponse.ContentBlock.Type == "text" && claudeResponse.ContentBlock.Text != nil {
 				choice.Delta.SetContentString(*claudeResponse.ContentBlock.Text)
 				annotations, err := claudeCitationsToChat(claudeResponse.ContentBlock.Citations, *claudeResponse.ContentBlock.Text, 0)
@@ -76,6 +77,7 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
 			choice.Delta.Content = claudeResponse.Delta.Text
+			choice.Delta.ReasoningContent = claudeResponse.Delta.ThinkingText()
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
 				tools = append(tools, dto.ToolCallResponse{
@@ -88,8 +90,6 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 			case "signature_delta":
 				signatureContent := "\n"
 				choice.Delta.ReasoningContent = &signatureContent
-			case "thinking_delta":
-				choice.Delta.ReasoningContent = claudeResponse.Delta.Thinking
 			case "citations_delta":
 				if len(claudeResponse.Delta.Citation) > 0 {
 					raw, _ := kitutil.Marshal([]json.RawMessage{claudeResponse.Delta.Citation})
@@ -232,11 +232,14 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 		}
 	}
 	tools := make([]dto.ToolCallResponse, 0)
-	thinkingContent := ""
+	var thinkingContent strings.Builder
 	annotations := make([]any, 0)
 
 	fullTextResponse.Id = claudeResponse.Id
 	for _, message := range claudeResponse.Content {
+		if reasoning := message.ThinkingText(); reasoning != nil {
+			thinkingContent.WriteString(*reasoning)
+		}
 		switch message.Type {
 		case "tool_use":
 			args, _ := kitutil.Marshal(message.Input)
@@ -248,10 +251,6 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 					Arguments: string(args),
 				},
 			})
-		case "thinking":
-			if message.Thinking != nil {
-				thinkingContent = *message.Thinking
-			}
 		case "text":
 			text := message.GetText()
 			offset := responseTextOffset
@@ -280,8 +279,8 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	if len(tools) > 0 {
 		choice.Message.SetToolCalls(tools)
 	}
-	if thinkingContent != "" {
-		choice.Message.ReasoningContent = &thinkingContent
+	if thinkingContent.Len() > 0 {
+		choice.Message.ReasoningContent = kitutil.GetPointer(thinkingContent.String())
 	}
 	fullTextResponse.Model = claudeResponse.Model
 	choices = append(choices, choice)
@@ -524,8 +523,8 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			if claudeResponse.Delta.Text != nil {
 				claudeInfo.ResponseText.WriteString(*claudeResponse.Delta.Text)
 			}
-			if claudeResponse.Delta.Thinking != nil {
-				claudeInfo.ResponseText.WriteString(*claudeResponse.Delta.Thinking)
+			if thinking := claudeResponse.Delta.ThinkingText(); thinking != nil {
+				claudeInfo.ResponseText.WriteString(*thinking)
 			}
 			if claudeResponse.Delta.PartialJson != nil {
 				claudeInfo.ResponseText.WriteString(*claudeResponse.Delta.PartialJson)

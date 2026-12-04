@@ -672,3 +672,20 @@ func TestApplyReasoningModelSuffixRequestPluginSetsEffort(t *testing.T) {
 		}
 	})
 }
+
+func TestPrefixModelMapping(t *testing.T) {
+	const rules = `{"claude-opus-*":"sol","claude-opus-4-*":"opus4","opus4":"terra","claude-opus-4-6":"exact","cycle-*":"loop","loop":"cycle-a"}`
+	for requested, want := range map[string]string{"claude-opus-5-5": "sol", "claude-opus-4-7": "terra", "claude-opus-4-6": "exact", "claude-opus-4-6@effort:high": "exact", "cycle-a": ""} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("model_mapping", rules)
+		info := &relaycommon.RelayInfo{OriginModelName: requested}
+		req := &dto.GeneralOpenAIRequest{Model: requested}
+		err := ModelMappedHelper(c, info, req)
+		if want == "" {
+			require.EqualError(t, err, "model_mapping_contains_cycle")
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, want, req.Model)
+	}
+}

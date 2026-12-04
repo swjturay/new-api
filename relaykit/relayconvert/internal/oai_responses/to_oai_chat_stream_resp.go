@@ -2,6 +2,7 @@ package oairesponses
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -756,10 +757,35 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 }
 
 func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAIResponsesResponse) {
-	if a == nil || resp == nil || len(resp.Output) > 0 {
+	if a == nil || resp == nil {
 		return
 	}
-	resp.Output = a.BuildOutput()
+	if len(resp.Output) == 0 {
+		resp.Output = a.BuildOutput()
+		return
+	}
+	// Some upstreams include the answer but omit streamed reasoning in the terminal snapshot.
+	// Preserve authoritative terminal items and supplement reasoning at its stream position.
+	for index, item := range a.items {
+		if item == nil || item.Type != responsesOutputTypeReasoning || item.Text.Len() == 0 {
+			continue
+		}
+		pos := min(index, len(resp.Output))
+		existing := slices.IndexFunc(resp.Output, func(out dto.ResponsesOutput) bool {
+			return item.ID != "" && out.Type == item.Type && out.ID == item.ID
+		})
+		if existing < 0 && pos < len(resp.Output) && resp.Output[pos].Type == responsesOutputTypeReasoning && (item.ID == "" || resp.Output[pos].ID == "") {
+			existing = pos
+		}
+		summary := []dto.ResponsesReasoningSummaryPart{{Type: "summary_text", Text: item.Text.String()}}
+		if existing >= 0 {
+			if reasoningOutputText(&resp.Output[existing]) == "" {
+				resp.Output[existing].Summary = summary
+			}
+			continue
+		}
+		resp.Output = slices.Insert(resp.Output, pos, dto.ResponsesOutput{ID: item.ID, Type: item.Type, Summary: summary})
+	}
 }
 
 func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {

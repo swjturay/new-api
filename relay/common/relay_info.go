@@ -18,6 +18,7 @@ import (
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/MoeForge/moego/ojson"
@@ -57,6 +58,7 @@ type ResponsesUsageInfo struct {
 }
 
 type ChannelMeta struct {
+	MaxReasoningEffort   string
 	ChannelType          int
 	ChannelId            int
 	ChannelIsMultiKey    bool
@@ -71,6 +73,7 @@ type ChannelMeta struct {
 	HeadersOverride      map[string]any
 	ChannelSetting       dto.ChannelSettings
 	ChannelOtherSettings dto.ChannelOtherSettings
+	AdvancedCustomRoute  *dto.AdvancedCustomRoute
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
@@ -93,7 +96,10 @@ type RelayInfo struct {
 	FirstResponseTime time.Time
 	isFirstResponse   bool
 	//SendLastReasoningResponse bool
-	IsStream               bool
+	IsStream         bool
+	UpstreamIsStream bool
+	// ImageClientDone stops downstream writes while the bounded image request finishes settlement.
+	ImageClientDone        <-chan struct{} `json:"-"`
 	IsGeminiBatchEmbedding bool
 	IsPlayground           bool
 	UsePrice               bool
@@ -106,18 +112,20 @@ type RelayInfo struct {
 	// aliases never participate in channel selection or upstream routing.
 	BillingModelName string
 
-	RequestURLPath     string
-	RequestHeaders     map[string]string
-	ShouldIncludeUsage bool
-	DisablePing        bool // 是否禁止向下游发送自定义 Ping
-	ClientWs           *websocket.Conn
-	TargetWs           *websocket.Conn
-	InputAudioFormat   string
-	OutputAudioFormat  string
-	RealtimeTools      []dto.RealTimeTool
-	IsFirstRequest     bool
-	AudioUsage         bool
-	ReasoningEffort    string
+	RequestURLPath           string
+	RequestHeaders           map[string]string
+	ShouldIncludeUsage       bool
+	DisablePing              bool // 是否禁止向下游发送自定义 Ping
+	ClientWs                 *websocket.Conn
+	TargetWs                 *websocket.Conn
+	InputAudioFormat         string
+	OutputAudioFormat        string
+	RealtimeTools            []dto.RealTimeTool
+	IsFirstRequest           bool
+	AudioUsage               bool
+	ReasoningEffort          string
+	RequestedReasoningEffort string
+	EffectiveReasoningEffort string
 	// ReasoningConversion is the suffix-derived reasoning intent attached
 	// after model mapping. Converters read it via ReasoningState().
 	ReasoningConversion *dto.ReasoningConversionState
@@ -278,8 +286,35 @@ func (info *RelayInfo) RequestedImageCount() int {
 	return 1
 }
 
+// ShouldPassThroughRequestBody resolves global, channel and matched route settings for this attempt.
+func (info *RelayInfo) ShouldPassThroughRequestBody() bool {
+	enabled := model_setting.GetGlobalSettings().PassThroughRequestEnabled
+	if info.ChannelMeta == nil {
+		return enabled
+	}
+	if info.ChannelType == constant.ChannelTypeAdvancedCustom && (info.AdvancedCustomRoute == nil || !info.AdvancedCustomRoute.SupportsPassThroughBody()) {
+		return false
+	}
+	return enabled || info.ChannelSetting.PassThroughBodyEnabled
+}
+
+// BufferResponsesStream is set by transport negotiation for a Responses client
+// receiving a Chat or Messages event stream as one JSON document.
+func (info *RelayInfo) BufferResponsesStream() bool {
+	return info.RelayFormat == types.RelayFormatOpenAIResponses && info.UpstreamIsStream && !info.IsStream
+}
+
+func (info *RelayInfo) ObserveUpstreamStream(isStream bool) {
+	info.UpstreamIsStream = isStream
+	if info.AdvancedCustomRoute == nil || !info.AdvancedCustomRoute.ConvertsToResponses() {
+		info.IsStream = info.IsStream || isStream
+	}
+}
+
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.UpstreamIsStream = false
+	info.RequestedReasoningEffort, info.EffectiveReasoningEffort = "", ""
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
@@ -335,11 +370,13 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	}
 
 	if (channelType == constant.ChannelTypeAdvancedCustom || providerPlugin) &&
-		!channelMeta.ChannelSetting.PassThroughBodyEnabled &&
 		c.Request != nil && c.Request.URL != nil {
 		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, info.OriginModelName)
-		if matched && route.PassThroughBodyEnabled {
-			channelMeta.ChannelSetting.PassThroughBodyEnabled = true
+		if matched {
+			if channelType == constant.ChannelTypeAdvancedCustom {
+				channelMeta.AdvancedCustomRoute = &route
+			}
+			channelMeta.ChannelSetting.PassThroughBodyEnabled = channelMeta.ChannelSetting.PassThroughBodyEnabled || route.PassThroughBodyEnabled
 		}
 	}
 
@@ -347,7 +384,16 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.SupportStreamOptions = true
 	}
 
+	group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	if group == "" {
+		group = info.UsingGroup
+	}
+	channelMeta.MaxReasoningEffort = ratio_setting.StricterReasoningCap(ratio_setting.GroupReasoningCap(group), channelMeta.ChannelSetting.MaxReasoningEffort)
 	info.ChannelMeta = channelMeta
+	if route := info.AdvancedCustomRoute; route != nil && route.ConvertsToResponses() && info.Request != nil {
+		// A previous channel may have promoted IsStream after receiving SSE.
+		info.IsStream = info.Request.IsStream(c.Request)
+	}
 
 	// Channel identity feeds the converter options snapshot (e.g.
 	// OpenRouterDialect); drop the cache so a cross-channel retry rebuilds it.
@@ -360,11 +406,11 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		delete(info.ResponsesUsageInfo.BuiltInTools, info.requestInferredToolKey)
 	}
 	info.requestInferredToolKey = ""
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelMeta.ChannelSetting.PassThroughBodyEnabled {
+	if info.ShouldPassThroughRequestBody() {
 		info.ReasoningEffort = ""
 		info.ReasoningConversion = nil
 	} else {
-		info.ReasoningEffort = reasoningEffortFromRequest(info.Request)
+		info.ReasoningEffort = ReasoningEffortFromRequest(info.Request)
 		info.ReasoningConversion = nil
 	}
 
@@ -565,7 +611,7 @@ func GenRelayInfoOpenAI(c *gin.Context, request dto.Request) *RelayInfo {
 	return info
 }
 
-func reasoningEffortFromRequest(request dto.Request) string {
+func ReasoningEffortFromRequest(request dto.Request) string {
 	var effort string
 	switch req := request.(type) {
 	case *dto.GeneralOpenAIRequest:
@@ -580,6 +626,10 @@ func reasoningEffortFromRequest(request dto.Request) string {
 			}
 		}
 	case *dto.OpenAIResponsesRequest:
+		if req != nil && req.Reasoning != nil {
+			effort = req.Reasoning.Effort
+		}
+	case *dto.OpenAIResponsesCompactionRequest:
 		if req != nil && req.Reasoning != nil {
 			effort = req.Reasoning.Effort
 		}
@@ -632,7 +682,7 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	if reqId == "" {
 		reqId = common.NewRequestId()
 	}
-	reasoningEffort := reasoningEffortFromRequest(request)
+	reasoningEffort := ReasoningEffortFromRequest(request)
 	originModelName := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 	info := &RelayInfo{
 		Request:         request,
@@ -1213,6 +1263,11 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled {
 		return jsonData, nil
 	}
+	return FilterConvertedRequestFields(jsonData, channelOtherSettings)
+}
+
+// FilterConvertedRequestFields applies channel field permissions after protocol conversion.
+func FilterConvertedRequestFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) ([]byte, error) {
 	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {
 		return jsonData, nil
 	}

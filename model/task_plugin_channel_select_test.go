@@ -137,3 +137,27 @@ func TestModelModifierNamesRouteWithAndWithoutMemoryCache(t *testing.T) {
 		assert.Nil(t, selected, "memory cache %v", memoryCache)
 	}
 }
+
+func TestPrefixAbilityRouting(t *testing.T) {
+	useScheduledChannelDatabase(t)
+	old := common.MemoryCacheEnabled
+	t.Cleanup(func() { common.MemoryCacheEnabled = old; InitChannelCache() })
+	for _, name := range []string{"claude-opus-*", "claude-opus-4-*", "claude-opus-4-6"} {
+		channel := Channel{Name: name, Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled, Models: name, Group: "prefix-test"}
+		require.NoError(t, channel.Insert())
+	}
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		InitChannelCache()
+		for requested, want := range map[string]string{"claude-opus-4-6": "claude-opus-4-6", "claude-opus-4-7": "claude-opus-4-*", "claude-opus-5-5": "claude-opus-*"} {
+			ch, err := GetRandomSatisfiedChannel("prefix-test", requested, 0, nil)
+			require.NoError(t, err)
+			require.NotNil(t, ch)
+			assert.Equal(t, want, ch.Name)
+			assert.True(t, IsChannelEnabledForGroupModel("prefix-test", requested, ch.Id))
+			configured, err := IsModelConfiguredForGroups([]string{"prefix-test"}, requested)
+			require.NoError(t, err)
+			assert.True(t, configured)
+		}
+	}
+}

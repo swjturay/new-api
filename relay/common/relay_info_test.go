@@ -272,12 +272,12 @@ func TestInitChannelMetaAppliesAdvancedCustomRoutePassThrough(t *testing.T) {
 			wantEffort:      "high",
 		},
 		{
-			name:            "channel-level pass-through still applies to converter route",
+			name:            "channel-level pass-through yields to converter route",
 			channelType:     constant.ChannelTypeAdvancedCustom,
 			channelSetting:  dto.ChannelSettings{PassThroughBodyEnabled: true},
 			model:           "other-model",
-			wantPassThrough: true,
-			wantEffort:      "",
+			wantPassThrough: false,
+			wantEffort:      "high",
 		},
 		{
 			name:            "route flag is ignored for other channel types",
@@ -302,7 +302,7 @@ func TestInitChannelMetaAppliesAdvancedCustomRoutePassThrough(t *testing.T) {
 
 			info.InitChannelMeta(ctx)
 
-			assert.Equal(t, tt.wantPassThrough, info.ChannelSetting.PassThroughBodyEnabled)
+			assert.Equal(t, tt.wantPassThrough, info.ShouldPassThroughRequestBody())
 			assert.Equal(t, tt.wantEffort, info.ReasoningEffort)
 		})
 	}

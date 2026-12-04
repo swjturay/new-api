@@ -237,7 +237,12 @@ func main() {
 		port = strconv.Itoa(*common.Port)
 	}
 
+	shutdown, stopImages := context.WithCancel(context.Background())
+	defer stopImages()
 	srv := &http.Server{
+		BaseContext: func(net.Listener) context.Context {
+			return context.WithValue(context.Background(), relay.ServerShutdownContextKey{}, shutdown)
+		},
 		Addr:    net.JoinHostPort(host, port),
 		Handler: server,
 	}
@@ -255,6 +260,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-quit
+	stopImages()
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
 
 	// SSE streams may run for minutes; give them time to finish before forced exit

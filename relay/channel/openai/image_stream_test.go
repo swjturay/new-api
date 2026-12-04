@@ -39,6 +39,30 @@ func newImageTestContext(t *testing.T, body, contentType string, isStream bool) 
 	return c, recorder, resp, info
 }
 
+func TestDetachedImageStreamSettlesAfterDisconnect(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	body := strings.Join([]string{
+		`data: {"type":"image_edit.completed","b64_json":"first"}`, "",
+		`data: {"type":"image_edit.completed","b64_json":"second","usage":{"input_tokens":11,"output_tokens":7}}`, "",
+		"data: [DONE]", "", "",
+	}, "\n")
+	c, recorder, resp, info := newImageTestContext(t, body, "text/event-stream", true)
+	client, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	requested := 3
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{EstimatedImageCount: &requested}
+	info.ImageClientDone = client.Done()
+	c.Writer = &cancelAfterWriter{ResponseWriter: c.Writer, needle: "first", cancel: disconnect}
+	usage, apiErr := OpenaiImageStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, info.BillingImageCount)
+	assert.Equal(t, 2, *info.BillingImageCount)
+	assert.Equal(t, 18, usage.TotalTokens)
+	assert.NotContains(t, recorder.Body.String(), "second")
+}
+
 func TestImageExpressionUsesCompletedCountAndProtectsAbortedStreams(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30

@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -311,11 +312,12 @@ func TestCountClaudeTokensRoutes(t *testing.T) {
 	user := model.User{Id: 52431, Username: "count-tokens-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
 	require.NoError(t, model.DB.Create(&user).Error)
 	key := strings.Repeat("c", 64)
-	token := model.Token{UserId: user.Id, Key: key, ExpiredTime: -1, RemainQuota: 75, Status: common.TokenStatusEnabled, ModelLimitsEnabled: true, ModelLimits: "claude-test,other-group"}
+	token := model.Token{UserId: user.Id, Key: key, ExpiredTime: -1, RemainQuota: 75, Status: common.TokenStatusEnabled, ModelLimitsEnabled: true, ModelLimits: "claude-test,other-group,claude-opus-5-5,claude-opus-4-6"}
 	require.NoError(t, model.DB.Create(&token).Error)
 	// Only an ability exists. A counting request must never need a channel.
 	require.NoError(t, model.DB.Create(&[]model.Ability{
 		{Group: "default", Model: "claude-test", ChannelId: 1, Enabled: true},
+		{Group: "default", Model: "claude-opus-*", ChannelId: 1, Enabled: true},
 		{Group: "private", Model: "other-group", ChannelId: 2, Enabled: true},
 	}).Error)
 	engine := gin.New()
@@ -342,6 +344,10 @@ func TestCountClaudeTokensRoutes(t *testing.T) {
 		require.Len(t, detail, 2)
 		assert.Equal(t, kind, detail["type"])
 		assert.NotEmpty(t, detail["message"])
+	}
+	for _, name := range []string{"claude-opus-5-5", "claude-opus-4-6"} {
+		res := request("/v1/messages/count_tokens", strings.Replace(valid, "claude-test", name, 1), "sk-"+key)
+		require.Equal(t, 200, res.Code, res.Body.String())
 	}
 	for _, path := range []string{"/v1/messages/count_tokens", "/messages/count_tokens"} {
 		previous := 0
@@ -447,16 +453,16 @@ func TestCodexManifestRoutes(t *testing.T) {
 			assert.Equal(t, "/backend-api/codex/models", r.URL.Path)
 		}
 
-		fmt.Fprint(w, `{"models":[{"slug":"gpt-test","display_name":"Upstream model","priority":1,"future_field":9007199254740993},{"slug":"glm-5.4","display_name":"wrong channel"},{"slug":"private"},{"slug":"restricted"}]}`)
+		fmt.Fprint(w, `{"models":[{"slug":"gpt-test","display_name":"Upstream model","priority":1,"supported_reasoning_levels":[{"effort":"high"},{"effort":"max"}],"default_reasoning_level":"max","future_field":9007199254740993},{"slug":"glm-5.4","display_name":"wrong channel"},{"slug":"private"},{"slug":"restricted"}]}`)
 	})
 	user := model.User{Username: "manifest-test", Status: common.UserStatusEnabled, Group: "default"}
 	require.NoError(t, model.DB.Create(&user).Error)
 	key := strings.Repeat("a", 64)
-	token := model.Token{UserId: user.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "gpt-test,deepseek-flash,glm-5.4,private"}
+	token := model.Token{UserId: user.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "gpt-test,deepseek-flash,glm-5.4,private,claude-opus-*"}
 	require.NoError(t, model.DB.Create(&token).Error)
-	channel := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &baseURL, Key: "channel-key", Status: common.ChannelStatusEnabled}
+	channel := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &baseURL, Setting: common.GetPointer(`{"max_reasoning_effort":"xhigh"}`), Key: "channel-key", Status: common.ChannelStatusEnabled}
 	require.NoError(t, model.DB.Create(&channel).Error)
-	for _, slug := range []string{"gpt-test", "deepseek-flash", "glm-5.4", "restricted", "private"} {
+	for _, slug := range []string{"gpt-test", "deepseek-flash", "glm-5.4", "restricted", "private", "claude-opus-*"} {
 		group := "default"
 		if slug == "private" {
 			group = "private"
@@ -477,6 +483,10 @@ func TestCodexManifestRoutes(t *testing.T) {
 		engine.ServeHTTP(res, req)
 		return res
 	}
+	list := request("/v1/models", "")
+	require.Equal(t, 200, list.Code)
+	assert.NotContains(t, list.Body.String(), "claude-opus-*")
+	assert.Contains(t, list.Body.String(), "gpt-test")
 	var etag string
 	for _, path := range []string{"/v1/models?client_version=0.150.0", "/models?client_version=0.150.0", "/backend-api/codex/models"} {
 		res := request(path, "")
@@ -496,6 +506,8 @@ func TestCodexManifestRoutes(t *testing.T) {
 			assert.Equal(t, true, manifest.Models[i]["supported_in_api"])
 		}
 		assert.Equal(t, "Upstream model", manifest.Models[2]["display_name"])
+		assert.Equal(t, "high", manifest.Models[2]["default_reasoning_level"])
+		assert.Len(t, manifest.Models[2]["supported_reasoning_levels"], 1)
 		assert.Contains(t, res.Body.String(), "9007199254740993")
 		for _, match := range []string{etag, strings.Trim(etag, "\""), "W/" + etag, "\"different\", W/" + etag, "*"} {
 			res = request(path, match)
@@ -505,6 +517,26 @@ func TestCodexManifestRoutes(t *testing.T) {
 		}
 	}
 	assert.EqualValues(t, 2, calls.Load())
+	t.Run("group cap on a cached manifest", func(t *testing.T) {
+		caps := ratio_setting.GetGroupRatioSetting().GroupMaxReasoningEffort
+		saved := caps.ReadAll()
+		t.Cleanup(func() {
+			caps.Clear()
+			caps.AddAll(saved)
+		})
+		caps.Set("default", "low")
+		res := request("/models?client_version=0.150.0", etag)
+		require.Equal(t, http.StatusOK, res.Code)
+		var manifest struct{ Models []map[string]any }
+		require.NoError(t, common.Unmarshal(res.Body.Bytes(), &manifest))
+		require.Len(t, manifest.Models, 3)
+		entry := manifest.Models[2]
+		assert.Equal(t, "gpt-test", entry["slug"])
+		assert.Empty(t, entry["supported_reasoning_levels"])
+		assert.NotContains(t, entry, "default_reasoning_level")
+		assert.EqualValues(t, 2, calls.Load())
+	})
+	assert.Equal(t, http.StatusNotModified, request("/models?client_version=0.150.0", etag).Code)
 	failed := request("/models?client_version=test-unavailable", etag)
 	assert.Equal(t, 200, failed.Code)
 	assert.NotContains(t, failed.Body.String(), "Upstream model")

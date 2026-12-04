@@ -1,12 +1,15 @@
 package relay
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
@@ -23,6 +26,24 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestDetachedImageContextStopsOnServerShutdown(t *testing.T) {
+	shutdown, stop := context.WithCancel(t.Context())
+	defer stop()
+	parent, disconnect := context.WithCancel(context.WithValue(t.Context(), ServerShutdownContextKey{}, shutdown))
+	defer disconnect()
+	ctx, cancel := imageRequestContext(parent)
+	defer cancel()
+	disconnect()
+	require.NoError(t, ctx.Err())
+	stop()
+	select {
+	case <-ctx.Done():
+		assert.ErrorIs(t, ctx.Err(), context.Canceled)
+	case <-t.Context().Done():
+		t.Fatal("server shutdown did not cancel the detached image request")
+	}
+}
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 	settings := model_setting.GetGlobalSettings()
@@ -142,4 +163,55 @@ func TestPrepareResponsesRequestEgressReadsTheFinalizedBody(t *testing.T) {
 	}
 	require.NotNil(t, apiErr, "egress must read the reasoning item the finalizer added")
 	assert.Equal(t, types.ErrorCodeRequestRejected, apiErr.GetErrorCode())
+}
+
+func TestPassThroughEffortCapsOnNativeProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		path, effort string
+		format       types.RelayFormat
+	}{
+		{"/v1/responses", "reasoning.effort", types.RelayFormatOpenAIResponses},
+		{"/v1/chat/completions", "reasoning_effort", types.RelayFormatOpenAI},
+		{"/v1/messages", "output_config.effort", types.RelayFormatClaude},
+	} {
+		for _, requested := range []string{"max", "high", "none", ""} {
+			t.Run(tc.path+"/"+requested, func(t *testing.T) {
+				raw := []byte(`{"model":"test","extension": {"nested":1}}`)
+				var err error
+				if requested != "" {
+					raw, err = ojson.SetBytes(raw, tc.effort, requested)
+					require.NoError(t, err)
+				}
+				var req dto.Request
+				switch tc.format {
+				case types.RelayFormatOpenAIResponses:
+					req = &dto.OpenAIResponsesRequest{}
+				case types.RelayFormatOpenAI:
+					req = &dto.GeneralOpenAIRequest{}
+				default:
+					req = &dto.ClaudeRequest{}
+				}
+				require.NoError(t, common.Unmarshal(raw, req))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", tc.path, bytes.NewReader(raw))
+				c.Request.Header.Set("Content-Type", "application/json")
+				info := &relaycommon.RelayInfo{Request: req, RelayFormat: tc.format, ChannelMeta: &relaycommon.ChannelMeta{MaxReasoningEffort: "xhigh"}}
+				require.NoError(t, applyReasoningCap(info, req))
+				storage, err := common.GetBodyStorage(c)
+				require.NoError(t, err)
+				defer storage.Close()
+				r, closer, apiErr := passThroughBody(c, info, storage)
+				require.Nil(t, apiErr)
+				defer closer.Close()
+				wire, err := io.ReadAll(r)
+				require.NoError(t, err)
+				if requested == "max" {
+					assert.Equal(t, "xhigh", gjson.GetBytes(wire, tc.effort).String())
+					assert.Contains(t, string(wire), `"extension": {"nested":1}`)
+				} else {
+					assert.Equal(t, raw, wire)
+				}
+			})
+		}
+	}
 }

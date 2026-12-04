@@ -13,6 +13,7 @@ import (
 )
 
 type ChannelSettings struct {
+	MaxReasoningEffort        string `json:"max_reasoning_effort,omitempty"`
 	TaskPluginKey             string `json:"task_plugin_key,omitempty"`
 	ForceFormat               bool   `json:"force_format,omitempty"`
 	ThinkingToContent         bool   `json:"thinking_to_content,omitempty"`
@@ -203,6 +204,8 @@ type AdvancedCustomConfig struct {
 }
 
 type AdvancedCustomRoute struct {
+	ForceUpstreamStream    bool                     `json:"force_upstream_stream,omitempty"`
+	ForceStoreFalse        bool                     `json:"force_store_false,omitempty"`
 	IncomingPath           string                   `json:"incoming_path,omitempty"`
 	UpstreamPath           string                   `json:"upstream_path,omitempty"`
 	Converter              string                   `json:"converter,omitempty"`
@@ -218,6 +221,28 @@ func (r AdvancedCustomRoute) SupportsPassThroughBody() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// ConvertsToResponses reports routes which negotiate an independent Responses stream upstream.
+func (r AdvancedCustomRoute) ConvertsToResponses() bool {
+	switch r.ConverterID() {
+	case advancedCustomConverterOpenAIChatToOpenAIResponses, advancedCustomConverterClaudeMessagesToOpenAIResponses, advancedCustomConverterGeminiContentToOpenAIResponses:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r AdvancedCustomRoute) ConverterID() string {
+	converter := strings.TrimSpace(r.Converter)
+	switch converter {
+	case "":
+		return advancedCustomConverterNone
+	case "openai_chat_to_openai_responses":
+		return advancedCustomConverterOpenAIChatToOpenAIResponses
+	default:
+		return converter
 	}
 }
 
@@ -241,6 +266,7 @@ const (
 	advancedCustomEndpointPathDeepSeekToolsFetch     = "/v1/tools/fetch"
 	advancedCustomEndpointPathClaudeMessages         = "/v1/messages"
 	advancedCustomEndpointPathJinaRerank             = "/v1/rerank"
+	advancedCustomEndpointPathImageEdits             = "/v1/images/edits"
 	advancedCustomEndpointPathImageGeneration        = "/v1/images/generations"
 	advancedCustomEndpointPathEmbeddings             = "/v1/embeddings"
 )
@@ -378,7 +404,7 @@ func advancedCustomEndpointTypeFromIncomingPath(incomingPath string) (types.Endp
 		return types.EndpointTypeAnthropic, true
 	case advancedCustomEndpointPathJinaRerank:
 		return types.EndpointTypeJinaRerank, true
-	case advancedCustomEndpointPathImageGeneration:
+	case advancedCustomEndpointPathImageGeneration, advancedCustomEndpointPathImageEdits:
 		return types.EndpointTypeImageGeneration, true
 	case advancedCustomEndpointPathEmbeddings:
 		return types.EndpointTypeEmbeddings, true
@@ -430,10 +456,13 @@ func compileAdvancedCustomModelRegex(pattern string) *regexp.Regexp {
 }
 
 func matchAdvancedCustomRouteModelRule(rule string, model string) bool {
-	if !strings.HasPrefix(rule, advancedCustomModelRegexPrefix) {
+	pattern, regex := strings.CutPrefix(rule, advancedCustomModelRegexPrefix)
+	if !regex {
+		if prefix, wildcard := strings.CutSuffix(rule, "*"); wildcard {
+			return strings.HasPrefix(model, prefix)
+		}
 		return rule == model
 	}
-	pattern := strings.TrimPrefix(rule, advancedCustomModelRegexPrefix)
 	if pattern == "" {
 		return false
 	}
@@ -504,10 +533,7 @@ func (c *AdvancedCustomConfig) Validate() error {
 		route := c.Routes[i]
 		route.IncomingPath = strings.TrimSpace(route.IncomingPath)
 		upstreamPath := strings.TrimSpace(route.UpstreamPath)
-		route.Converter = strings.TrimSpace(route.Converter)
-		if route.Converter == "" {
-			route.Converter = advancedCustomConverterNone
-		}
+		route.Converter = route.ConverterID()
 
 		if route.IncomingPath == "" {
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].incoming_path is required", i)

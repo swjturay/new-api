@@ -660,13 +660,13 @@ const (
 )
 
 func (m *Message) GetReasoningContent() string {
-	if m.ReasoningContent == nil && m.Reasoning == nil {
-		return ""
-	}
-	if m.ReasoningContent != nil {
+	if m.ReasoningContent != nil && *m.ReasoningContent != "" {
 		return *m.ReasoningContent
 	}
-	return *m.Reasoning
+	if m.Reasoning != nil {
+		return *m.Reasoning
+	}
+	return ""
 }
 
 func (m *Message) GetPrefix() bool {

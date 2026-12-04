@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -28,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -129,7 +131,7 @@ func (h *relayHarness) waitIdle(t *testing.T) {
 	}
 }
 
-func newRelayHarness(t *testing.T) *relayHarness {
+func newRelayTestGateway(t *testing.T) (*gin.Engine, model.Token) {
 	t.Helper()
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
@@ -149,7 +151,13 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	engine := gin.New()
 	SetRelayRouter(engine)
 	SetTaskPluginProtocolRouter(engine)
-	harness := &relayHarness{upstream: newFakeUpstream(t), userID: user.Id, tokenID: token.Id}
+	return engine, token
+}
+
+func newRelayHarness(t *testing.T) *relayHarness {
+	t.Helper()
+	engine, token := newRelayTestGateway(t)
+	harness := &relayHarness{upstream: newFakeUpstream(t), userID: token.UserId, tokenID: token.Id}
 	harness.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		harness.active.Add(1)
 		defer harness.active.Add(-1)
@@ -2302,4 +2310,169 @@ export function ingress(ctx, req) {
 	var task model.Midjourney
 	require.NoError(t, model.DB.Order("id DESC").First(&task).Error)
 	assert.Equal(t, "mail [email] a cat", task.Prompt)
+}
+
+func TestAdvancedCustomMixedProtocolRelay(t *testing.T) {
+	engine, _ := newRelayTestGateway(t)
+	settings := dto.ChannelSettings{PassThroughBodyEnabled: true, MaxReasoningEffort: "xhigh"}
+	const baseURL = "https://upstream.invalid"
+	const origin = "gpt-5.6"
+	ch := model.Channel{Name: "CPR", BaseURL: common.GetPointer(baseURL), Key: "key", Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled, Group: "default", Models: origin + ",claude-opus-*,glm-5.4", ModelMapping: common.GetPointer(`{"gpt-5.6":"gpt-5.6-sol","claude-opus-*":"gpt-5.6-sol"}`)}
+	ch.SetSetting(settings)
+	routes := []dto.AdvancedCustomRoute{
+		{IncomingPath: "/v1/responses", UpstreamPath: "/chat", Models: []string{"glm-5.4"}, Converter: relayconvert.ConverterOpenAIResponsesToOpenAIChat},
+		{IncomingPath: "/v1/responses", UpstreamPath: "/native", ForceStoreFalse: true},
+		{IncomingPath: "/v1/responses/compact", UpstreamPath: "/compact"},
+		{IncomingPath: "/v1/messages", UpstreamPath: "/converted", Converter: relayconvert.ConverterClaudeMessagesToOpenAIResponses, ForceUpstreamStream: true, ForceStoreFalse: true},
+		{IncomingPath: "/v1/chat/completions", UpstreamPath: "/converted", Converter: "openai_chat_to_openai_responses", ForceUpstreamStream: true, ForceStoreFalse: true},
+		{IncomingPath: "/v1/images/edits", UpstreamPath: "/edits"},
+	}
+	ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: routes}})
+	require.NoError(t, ch.Insert())
+	model.InitChannelCache()
+	oldMode := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = oldMode })
+	client, err := service.GetHttpClientWithProxySettings("", settings)
+	require.NoError(t, err)
+	original := client.Transport
+	t.Cleanup(func() { client.Transport = original })
+	const completed = `{"id":"resp_1","object":"response","model":"gpt-5.6-sol","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":100,"output_tokens":100,"total_tokens":200}}`
+	send := func(t *testing.T, path, media string, body io.Reader, ctx context.Context) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", media)
+		req.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		return w
+	}
+	for _, tc := range []struct{ path, body, upstream, effortPath, requested, effective, answer string }{
+		{"/v1/responses", `{"model":"gpt-5.6","input":"hi","reasoning":{"effort":"max"},"compaction_trigger": { "x":9007199254740993 },"store":true}`, "/native", "reasoning.effort", "max", "xhigh", ""},
+		{"/v1/responses", `{"model":"gpt-5.6","input":"hi","reasoning":{"effort":"high"},"compaction_trigger": { "x":9007199254740993 }}`, "/native", "reasoning.effort", "high", "high", ""},
+		{"/v1/responses", `{"model":"gpt-5.6","input":"hi","compaction_trigger": { "x":9007199254740993 }}`, "/native", "reasoning.effort", "", "", ""},
+		{"/v1/responses/compact", `{"model":"gpt-5.6","input":"hi","reasoning":{"effort":"max"},"compaction_trigger": { "x":9007199254740993 }}`, "/compact", "reasoning.effort", "max", "xhigh", ""},
+		{"/v1/chat/completions", `{"model":"gpt-5.6","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"max","stream":false}`, "/converted", "reasoning.effort", "max", "high", "choices.0.message.content"},
+		{"/v1/messages", `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}],"output_config":{"effort":"max"},"max_tokens":100,"stream":false}`, "/converted", "reasoning.effort", "max", "high", "content.0.text"},
+	} {
+		t.Run(tc.path+" "+tc.requested, func(t *testing.T) {
+			if tc.upstream == "/converted" {
+				groups := ratio_setting.GetGroupRatioSetting().GroupMaxReasoningEffort
+				saved := groups.ReadAll()
+				groups.Set("default", "high")
+				t.Cleanup(func() { groups.Clear(); groups.AddAll(saved) })
+			}
+			var calls int
+			client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				wire, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				assert.Equal(t, tc.upstream, r.URL.Path)
+				assert.Equal(t, "gpt-5.6-sol", gjson.GetBytes(wire, "model").String())
+				assert.Equal(t, tc.effective, gjson.GetBytes(wire, tc.effortPath).String())
+				if tc.upstream == "/converted" {
+					assert.Equal(t, "text/event-stream", r.Header.Get("Accept"))
+					assert.False(t, gjson.GetBytes(wire, "messages").Exists())
+					assert.True(t, gjson.GetBytes(wire, "input").Exists())
+					assert.Equal(t, "true", gjson.GetBytes(wire, "stream").Raw)
+					assert.Equal(t, "false", gjson.GetBytes(wire, "store").Raw)
+					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+					fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", completed)
+					return
+				}
+				assert.Contains(t, string(wire), `"compaction_trigger": { "x":9007199254740993 }`)
+				if tc.upstream == "/native" {
+					assert.Equal(t, "false", gjson.GetBytes(wire, "store").Raw)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, completed)
+			})
+			w := send(t, tc.path, "application/json", strings.NewReader(tc.body), t.Context())
+			require.Equal(t, 1, calls)
+			if tc.answer != "" {
+				assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+				assert.True(t, gjson.ValidBytes(w.Body.Bytes()))
+				assert.Equal(t, "answer", gjson.GetBytes(w.Body.Bytes(), tc.answer).String())
+			}
+			if tc.requested != "" {
+				var log model.Log
+				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id DESC").First(&log).Error)
+				assert.Equal(t, tc.requested, gjson.Get(log.Other, "requested_reasoning_effort").String())
+				assert.Equal(t, tc.effective, gjson.Get(log.Other, "effective_reasoning_effort").String())
+			}
+		})
+	}
+	t.Run("Responses client on a Chat upstream", func(t *testing.T) {
+		client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/chat", r.URL.Path)
+			wire, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			assert.Equal(t, "xhigh", gjson.GetBytes(wire, "reasoning_effort").String())
+			assert.Equal(t, "hi", gjson.GetBytes(wire, "messages.0.content").String())
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"model":"glm-5.4","choices":[{"message":{"role":"assistant","reasoning_content":"plan","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}`)
+		})
+		body := strings.NewReader(`{"model":"glm-5.4","input":"hi","reasoning":{"effort":"max"}}`)
+		w := send(t, "/v1/responses", "application/json", body, t.Context())
+		assert.Equal(t, "plan", gjson.GetBytes(w.Body.Bytes(), "output.0.summary.0.text").String())
+		assert.Equal(t, "answer", gjson.GetBytes(w.Body.Bytes(), "output.1.content.0.text").String())
+	})
+	for _, pass := range []bool{false, true} {
+		settings.PassThroughBodyEnabled = pass
+		ch.SetSetting(settings)
+		require.NoError(t, model.DB.Model(&ch).Update("setting", ch.Setting).Error)
+		model.InitChannelCache()
+		for _, form := range []bool{false, true} {
+			t.Run(fmt.Sprintf("image edits pass=%v multipart=%v", pass, form), func(t *testing.T) {
+				var body bytes.Buffer
+				media := "application/json"
+				if form {
+					writer := multipart.NewWriter(&body)
+					require.NoError(t, writer.WriteField("model", origin))
+					require.NoError(t, writer.WriteField("prompt", "edit"))
+					part, err := writer.CreateFormFile("image", "source.png")
+					require.NoError(t, err)
+					_, err = part.Write([]byte{1, 2, 3})
+					require.NoError(t, err)
+					require.NoError(t, writer.Close())
+					media = writer.FormDataContentType()
+				} else {
+					body.WriteString(`{"model":"gpt-5.6","prompt":"edit","images":[{"image_url":"https://example.org/test.png"}]}`)
+				}
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					cancel()
+					assert.NoError(t, r.Context().Err())
+					deadline, ok := r.Context().Deadline()
+					require.True(t, ok)
+					assert.LessOrEqual(t, time.Until(deadline), 180*time.Second)
+					assert.Equal(t, "/edits", r.URL.Path)
+					if form {
+						require.NoError(t, r.ParseMultipartForm(1<<20))
+						assert.Equal(t, []string{"gpt-5.6-sol"}, r.MultipartForm.Value["model"])
+						file, _, err := r.FormFile("image")
+						require.NoError(t, err)
+						defer file.Close()
+						payload, err := io.ReadAll(file)
+						require.NoError(t, err)
+						assert.Equal(t, []byte{1, 2, 3}, payload)
+					} else {
+						wire, err := io.ReadAll(r.Body)
+						require.NoError(t, err)
+						assert.Equal(t, "gpt-5.6-sol", gjson.GetBytes(wire, "model").String())
+					}
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"data":[{"url":"https://example.org/result.png"}]}`)
+				})
+				w := send(t, "/v1/images/edits", media, &body, parent)
+				assert.Equal(t, 1, calls)
+				assert.Equal(t, "https://example.org/result.png", gjson.GetBytes(w.Body.Bytes(), "data.0.url").String())
+			})
+		}
+	}
 }

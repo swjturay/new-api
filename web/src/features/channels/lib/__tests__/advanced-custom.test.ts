@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { channelSchema } from '../../types'
 import {
   ADVANCED_CUSTOM_CONVERTER_OPTIONS,
   ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS,
@@ -26,7 +27,9 @@ import {
   getAdvancedCustomIncomingPathLabel,
   getAdvancedCustomIncomingPathOptions,
   isAdvancedCustomIncomingPathAllowed,
+  parseAdvancedCustomConfig,
 } from '../advanced-custom'
+import { buildSettingJSON, transformChannelToFormDefaults } from '../channel-form'
 
 describe('advanced custom incoming path options', () => {
   test('the web search and web fetch paths are selectable with native forwarding', () => {
@@ -135,4 +138,35 @@ describe('advanced custom Responses to Anthropic Messages converter', () => {
       auth: { type: 'header', name: 'x-api-key', value: '{api_key}' },
     })
   })
+})
+
+test('editing a Responses conversion route preserves its upstream policy', () => {
+  const route = {
+    incoming_path: '/v1/messages',
+    upstream_path: '/v1/responses',
+    converter: 'claude_messages_to_openai_responses',
+    force_upstream_stream: true,
+    force_store_false: true,
+  }
+  const config = { advanced_routes: [route] }
+  expect(parseAdvancedCustomConfig(JSON.stringify(config))).toEqual(config)
+})
+
+test('editing a channel preserves its reasoning cap', () => {
+  const channel = channelSchema.parse({
+    id: 7,
+    name: 'CPR',
+    type: 58,
+    key: '',
+    status: 1,
+    created_time: 1,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    models: 'gpt-5.6',
+    group: 'default',
+    setting: JSON.stringify({ max_reasoning_effort: 'xhigh' }),
+  })
+  const form = transformChannelToFormDefaults(channel)
+  expect(JSON.parse(buildSettingJSON(form)).max_reasoning_effort).toBe('xhigh')
 })

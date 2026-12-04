@@ -141,6 +141,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	usage := &dto.Usage{}
 	var lastStreamData []byte
 	var completedImages int64
+	var writeFailed bool
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		raw := common.StringToByteSlice(data)
@@ -163,8 +164,19 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 				completedImages++
 			}
 		}
-		if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
-			sr.Stop(err)
+		// Continue counting the detached upstream even after delivery stops.
+		select {
+		case <-info.ImageClientDone:
+			return
+		default:
+		}
+		if !writeFailed {
+			if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
+				writeFailed = true
+				if info.ImageClientDone == nil {
+					sr.Stop(err)
+				}
+			}
 		}
 	})
 

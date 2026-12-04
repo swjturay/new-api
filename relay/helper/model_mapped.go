@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	rootcommon "github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -31,12 +32,24 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 			currentModel: true,
 		}
 		for {
-			mappedModel, exists := modelMap[currentModel]
+			mappedModel := modelMap[currentModel]
 			baseModel := hostreasoning.BaseModelName(currentModel)
-			if (!exists || mappedModel == "") && baseModel != currentModel {
-				mappedModel, exists = modelMap[baseModel]
+			if mappedModel == "" && baseModel != currentModel {
+				mappedModel = modelMap[baseModel]
 			}
-			if exists && mappedModel != "" {
+			if mappedModel == "" {
+				bestKey := ""
+				for key, target := range modelMap {
+					prefix, wildcard := strings.CutSuffix(key, "*")
+					if !wildcard || target == "" || !(strings.HasPrefix(currentModel, prefix) || strings.HasPrefix(baseModel, prefix)) {
+						continue
+					}
+					if len(key) > len(bestKey) || (len(key) == len(bestKey) && key < bestKey) {
+						mappedModel, bestKey = target, key
+					}
+				}
+			}
+			if mappedModel != "" {
 				// 模型重定向循环检测，避免无限循环
 				if visitedModels[mappedModel] {
 					if mappedModel == currentModel {

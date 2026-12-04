@@ -6,7 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
-
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +29,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -333,7 +332,7 @@ func CountClaudeTokens(c *gin.Context) {
 	}
 	var ability model.Ability
 	result := model.DB.WithContext(c.Request.Context()).Select("channel_id").Where(map[string]any{
-		"group": groups, "enabled": true, "model": []string{request.Model, ratio_setting.RoutingMatchModelName(request.Model)},
+		"group": groups, "enabled": true, "model": slices.Collect(model.AbilityModelNames(request.Model)),
 	}).Limit(1).Find(&ability)
 	if result.Error != nil {
 		middleware.AbortWithClaudeError(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgCountTokensFailed))

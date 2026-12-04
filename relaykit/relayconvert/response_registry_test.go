@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -889,6 +890,46 @@ func TestConvertResponseToResponsesRestoresRecordedCustomTools(t *testing.T) {
 				"response.custom_tool_call_input.done ls",
 				`response.output_item.done custom_tool_call "ls"`,
 			}, toolEvents)
+		})
+	}
+}
+
+func TestChatResponsesReasoningRoundTrip(t *testing.T) {
+	for _, fields := range []string{`"reasoning_content":"thought"`, `"reasoning":"thought"`, `"reasoning_content":"","reasoning":"thought"`} {
+		t.Run(fields, func(t *testing.T) {
+			var reply dto.OpenAITextResponse
+			require.NoError(t, kitutil.Unmarshal([]byte(`{"choices":[{"message":{"role":"assistant","content":"answer",`+fields+`}}]}`), &reply))
+			responses, _, err := ChatCompletionsResponseToResponsesResponse(&reply, "resp")
+			require.NoError(t, err)
+			assert.Equal(t, "thought", ExtractReasoningTextFromResponses(responses))
+			chat, _, err := ResponsesResponseToChatCompletionsResponse(responses, "chat")
+			require.NoError(t, err)
+			require.Len(t, chat.Choices, 1)
+			assert.Equal(t, "thought", chat.Choices[0].Message.GetReasoningContent())
+
+			var chunk dto.ChatCompletionsStreamResponse
+			require.NoError(t, kitutil.Unmarshal([]byte(`{"choices":[{"index":0,"delta":{`+fields+`}}]}`), &chunk))
+			state := NewChatToResponsesStreamState("resp", "glm")
+			events, err := ChatCompletionsStreamChunkToResponsesEvents(&chunk, state)
+			require.NoError(t, err)
+			events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
+			reverse := NewResponsesToChatStreamState("glm", false)
+			acc := NewResponsesBufferedAccumulator()
+			var reasoning strings.Builder
+			for _, event := range events {
+				acc.ProcessEvent(&event.Payload)
+				chunks, err := ResponsesStreamEventToChatChunks(&event.Payload, reverse)
+				require.NoError(t, err)
+				for _, c := range chunks {
+					for _, choice := range c.Choices {
+						reasoning.WriteString(choice.Delta.GetReasoningContent())
+					}
+				}
+			}
+			assert.Equal(t, "thought", reasoning.String())
+			buffered := dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{{Type: "message", ID: "answer"}}}
+			acc.SupplementResponseOutput(&buffered)
+			assert.Equal(t, "thought", ExtractReasoningTextFromResponses(&buffered))
 		})
 	}
 }

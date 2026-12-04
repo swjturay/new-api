@@ -511,6 +511,7 @@ func TestAdvancedCustomMatchPathForModelUsesFirstMatchingRegexRoute(t *testing.T
 func TestAdvancedCustomSupportedEndpointTypesForModel(t *testing.T) {
 	config := &AdvancedCustomConfig{
 		Routes: []AdvancedCustomRoute{
+			{IncomingPath: "/v1/images/edits", UpstreamPath: "/edits", Models: []string{"image-*"}},
 			{
 				IncomingPath: "/v1/responses",
 				UpstreamPath: "/v1beta/models/{model}:generateContent",
@@ -556,6 +557,10 @@ func TestAdvancedCustomSupportedEndpointTypesForModel(t *testing.T) {
 	assert.Equal(t, []types.EndpointType{
 		types.EndpointTypeAnthropic,
 	}, config.SupportedEndpointTypesForModel("other-model"))
+	assert.Equal(t, []types.EndpointType{types.EndpointTypeImageGeneration, types.EndpointTypeAnthropic}, config.SupportedEndpointTypesForModel("image-1"))
+	edits, ok := config.MatchPathForModel("/v1/images/edits", "image-1")
+	require.True(t, ok)
+	assert.Equal(t, "/edits", edits.UpstreamPath)
 }
 
 func TestAdvancedCustomValidateAlphaSearchConverterPath(t *testing.T) {

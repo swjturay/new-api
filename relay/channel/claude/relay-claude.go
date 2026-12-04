@@ -385,6 +385,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = claudeResponse.Usage.GetThinkingTokens()
 	}
 	var responseData []byte
+	var streamResponse *dto.OpenAIResponsesResponse
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
@@ -405,7 +406,11 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if responseID := helper.GetResponseID(c); responseID != "" {
 			responsesResponse.ID = responseID
 		}
-		responseData, err = common.Marshal(responsesResponse)
+		if info.IsStream {
+			streamResponse = responsesResponse
+		} else {
+			responseData, err = common.Marshal(responsesResponse)
+		}
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
@@ -435,6 +440,12 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		recordClaudeServerToolUse(info, claudeResponse.Usage.ServerToolUse)
 	}
 
+	if streamResponse != nil {
+		if err := helper.StreamConvertedResponse(c, streamResponse); err != nil {
+			return types.NewError(err, types.ErrorCodeBadResponse)
+		}
+		return nil
+	}
 	service.IOCopyBytesGracefully(c, httpResp, responseData)
 	return nil
 }

@@ -1177,10 +1177,14 @@ func TestAdaptorConvertsClaudeAndGeminiRequestsToResponsesUpstream(t *testing.T)
 		},
 	}
 	for _, tt := range tests {
-		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s stream=%v", tt.name, stream), func(t *testing.T) {
+		for _, mode := range []struct{ clientStream, forceUpstream bool }{{false, false}, {true, false}, {false, true}} {
+			stream := mode.clientStream
+			t.Run(fmt.Sprintf("%s stream=%v forced=%v", tt.name, stream, mode.forceUpstream), func(t *testing.T) {
 				adaptor := &Adaptor{}
-				info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{tt.route}})
+				route := tt.route
+				route.ForceUpstreamStream = mode.forceUpstream
+				route.ForceStoreFalse = mode.forceUpstream
+				info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}})
 				info.RelayFormat = tt.relayFormat
 				info.RequestURLPath = tt.requestPath
 				info.IsStream = stream
@@ -1194,13 +1198,17 @@ func TestAdaptorConvertsClaudeAndGeminiRequestsToResponsesUpstream(t *testing.T)
 				require.NoError(t, err)
 				wire, err := common.Marshal(converted)
 				require.NoError(t, err)
+				if mode.forceUpstream {
+					assert.Equal(t, "true", ojson.GetBytes(wire, "stream").Raw)
+					assert.Equal(t, "false", ojson.GetBytes(wire, "store").Raw)
+				}
 				assert.JSONEq(t, `[{"type":"web_search"}]`, ojson.GetBytes(wire, "tools").Raw)
 				url, err := adaptor.GetRequestURL(info)
 				require.NoError(t, err)
 				assert.Equal(t, "https://fallback.example/v1/responses", url)
 
 				upstream, contentType := responsesJSON, "application/json"
-				if stream {
+				if stream || mode.forceUpstream {
 					upstream, contentType = responsesStream, "text/event-stream"
 				}
 				usage, apiErr := adaptor.DoResponse(c, &http.Response{
@@ -1212,6 +1220,10 @@ func TestAdaptorConvertsClaudeAndGeminiRequestsToResponsesUpstream(t *testing.T)
 				assert.Equal(t, 12, usage.(*dto.Usage).PromptTokens)
 				assert.Contains(t, recorder.Body.String(), "Go 1.25")
 				assert.Contains(t, recorder.Body.String(), tt.wantResponse[stream])
+				if mode.forceUpstream {
+					assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+					assert.True(t, ojson.ValidBytes(recorder.Body.Bytes()))
+				}
 			})
 		}
 	}
@@ -1248,4 +1260,55 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 	raw, err := common.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+func TestResponsesClientsReceiveReasoningInTheirRequestedFormat(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct{ converter, json, events string }{
+		{relayconvert.ConverterOpenAIResponsesToOpenAIChat, `{"model":"glm","choices":[{"message":{"role":"assistant","reasoning_content":"thought","content":"answer"},"finish_reason":"stop"}],"usage":{"total_tokens":2}}`,
+			"data: " + `{"model":"glm","choices":[{"delta":{"reasoning":"thought","content":"answer"},"finish_reason":"stop"}],"usage":{"total_tokens":2}}` + "\n\ndata: [DONE]\n\n"},
+		{relayconvert.ConverterOpenAIResponsesToClaudeMessages, `{"type":"message","role":"assistant","model":"glm","content":[{"type":"thinking","thinking":"tho"},{"type":"thinking","reasoning_content":"ught"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`, strings.Join([]string{
+			`data: {"type":"message_start","message":{"id":"msg","model":"glm","role":"assistant","usage":{"input_tokens":1}}}`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","reasoning":"thought"}}`,
+			`data: {"type":"content_block_stop","index":0}`,
+			`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"answer"}}`,
+			`data: {"type":"content_block_stop","index":1}`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+			`data: {"type":"message_stop"}`, ""}, "\n\n")},
+	} {
+		for _, clientStream := range []bool{false, true} {
+			for _, upstreamStream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s client=%v upstream=%v", tc.converter, clientStream, upstreamStream), func(t *testing.T) {
+					info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/responses", UpstreamPath: "/upstream", Converter: tc.converter}}})
+					info.RelayFormat = types.RelayFormatOpenAIResponses
+					info.RelayMode = relayconstant.RelayModeResponses
+					info.IsStream = clientStream
+					recorder := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(recorder)
+					c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+					body, media := tc.json, "application/json"
+					if upstreamStream {
+						body, media = tc.events, "text/event-stream"
+					}
+					_, apiErr := (&Adaptor{}).DoResponse(c, &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader(body))}, info)
+					require.Nil(t, apiErr)
+					if clientStream {
+						assert.Contains(t, recorder.Header().Get("Content-Type"), "text/event-stream")
+						assert.Contains(t, recorder.Body.String(), "event: response.completed")
+						assert.Contains(t, recorder.Body.String(), `"text":"thought"`)
+					} else {
+						assert.Contains(t, recorder.Header().Get("Content-Type"), "application/json")
+						var result dto.OpenAIResponsesResponse
+						require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+						assert.Equal(t, "thought", relayconvert.ExtractReasoningTextFromResponses(&result))
+						assert.Equal(t, "answer", relayconvert.ExtractOutputTextFromResponses(&result))
+					}
+				})
+			}
+		}
+	}
 }

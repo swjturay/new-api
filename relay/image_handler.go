@@ -2,11 +2,13 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -17,7 +19,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -27,6 +28,26 @@ import (
 // from that body, nil when the member is absent.
 type outboundImageCounter interface {
 	OutboundImageCount(body []byte) (*uint, error)
+}
+
+// ServerShutdownContextKey holds the independent server lifetime so a detached
+// image request can still stop on shutdown.
+type ServerShutdownContextKey struct{}
+
+func imageRequestContext(parent context.Context) (context.Context, context.CancelFunc) {
+	timeout := 180 * time.Second
+	if common.RelayTimeout > 0 {
+		timeout = min(timeout, time.Duration(common.RelayTimeout)*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
+	if shutdown, ok := parent.Value(ServerShutdownContextKey{}).(context.Context); ok {
+		stop := context.AfterFunc(shutdown, cancel)
+		return ctx, func() {
+			stop()
+			cancel()
+		}
+	}
+	return ctx, cancel
 }
 
 func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
@@ -54,6 +75,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
+	if value := c.GetHeader("Content-Type"); strings.HasPrefix(value, "multipart/form-data") {
+		defer c.Request.Header.Set("Content-Type", value)
+	}
 	imageCount, err := request.ImageCount(false)
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -66,14 +90,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	}
 	validateQuantity := false
 
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if info.ShouldPassThroughRequestBody() {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
-			return newAPIError
-		}
+
 		if !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
 			counter, countsOwnMember := adaptor.(outboundImageCounter)
 			switch {
@@ -112,7 +134,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				}
 			}
 		}
-		requestBody = common.NewReplayableBodyReader(storage)
+		body, closer, apiErr := passThroughBody(c, info, storage)
+		if apiErr != nil {
+			return apiErr
+		}
+		defer closer.Close()
+		requestBody = body
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
 		if err != nil {
@@ -195,6 +222,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
+	original := c.Request
+	info.ImageClientDone = original.Context().Done()
+	ctx, cancel := imageRequestContext(original.Context())
+	defer cancel()
+	c.Request = original.WithContext(ctx)
+	defer func() { c.Request = original }()
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)

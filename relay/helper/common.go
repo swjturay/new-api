@@ -237,6 +237,45 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 	_ = FlushWriter(c)
 }
 
+// ConvertedResponsesEvent emits an event or, for buffered clients, just the
+// terminal Responses object assembled by the protocol converter.
+func ConvertedResponsesEvent(c *gin.Context, buffered bool, event dto.ResponsesStreamResponse) error {
+	if buffered {
+		if event.Type != "response.completed" && event.Type != "response.incomplete" {
+			return nil
+		}
+		if event.Response == nil {
+			return errors.New("missing terminal Responses object")
+		}
+		data, err := common.Marshal(event.Response)
+		if err != nil {
+			return err
+		}
+		c.Data(http.StatusOK, "application/json", data)
+		return nil
+	}
+	data, err := common.Marshal(event)
+	if err != nil {
+		return err
+	}
+	return ResponseChunkData(c, event, string(data))
+}
+
+// StreamConvertedResponse sends a complete upstream JSON result to a Responses SSE client.
+func StreamConvertedResponse(c *gin.Context, response *dto.OpenAIResponsesResponse) error {
+	SetEventStreamHeaders(c)
+	created := *response
+	created.Status, created.Output, created.Usage = []byte(`"in_progress"`), []dto.ResponsesOutput{}, nil
+	if err := ConvertedResponsesEvent(c, false, dto.ResponsesStreamResponse{Type: "response.created", SequenceNumber: common.GetPointer(0), Response: &created}); err != nil {
+		return err
+	}
+	kind := "response.completed"
+	if string(response.Status) == `"incomplete"` {
+		kind = "response.incomplete"
+	}
+	return ConvertedResponsesEvent(c, false, dto.ResponsesStreamResponse{Type: kind, SequenceNumber: common.GetPointer(1), Response: response})
+}
+
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
 	if requestContextDone(c) {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())

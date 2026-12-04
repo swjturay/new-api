@@ -117,6 +117,7 @@ export interface ChannelSettings {
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string
+  max_reasoning_effort?: string
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
   system_prompt?: string
@@ -163,6 +164,8 @@ export interface AdvancedCustomRoute {
   converter?: AdvancedCustomConverter
   models?: string[]
   auth?: AdvancedCustomRouteAuth
+  force_upstream_stream?: boolean
+  force_store_false?: boolean
   pass_through_body_enabled?: boolean
 }
 
@@ -176,6 +179,7 @@ export type AdvancedCustomConverter =
   | 'none'
   | 'anthropic_messages_to_openai_chat_completions'
   | 'openai_chat_completions_to_anthropic_messages'
+  | 'openai_chat_to_openai_responses'
   | 'openai_chat_completions_to_openai_responses'
   | 'openai_responses_to_openai_chat_completions'
   | 'openai_responses_to_gemini_generate_content'

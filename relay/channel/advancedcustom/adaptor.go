@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,8 +60,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 
 	switch converter {
+	case relayconvert.ConverterOpenAIChatToOpenAIResponses:
+		return a.convertCrossProtocolResponsesRequest(c, info, converter, request)
 	case relayconvert.ConverterOpenAIChatToClaudeMessages,
-		relayconvert.ConverterOpenAIChatToOpenAIResponses,
 		relayconvert.ConverterOpenAIChatToGeminiContent:
 		result, err := service.ConvertRequestByID(c, info, converter, request)
 		if err != nil {
@@ -84,7 +86,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	case relayconvert.ConverterClaudeMessagesToOpenAIChat:
 		return a.convertCrossProtocolChatRequest(c, info, converter, request)
 	case relayconvert.ConverterClaudeMessagesToOpenAIResponses:
-		return convertCrossProtocolResponsesRequest(c, info, converter, request)
+		return a.convertCrossProtocolResponsesRequest(c, info, converter, request)
 	default:
 		return nil, fmt.Errorf("converter %q does not support Anthropic Messages requests", converter)
 	}
@@ -102,7 +104,7 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 	case relayconvert.ConverterGeminiContentToOpenAIChat:
 		return a.convertCrossProtocolChatRequest(c, info, converter, request)
 	case relayconvert.ConverterGeminiContentToOpenAIResponses:
-		return convertCrossProtocolResponsesRequest(c, info, converter, request)
+		return a.convertCrossProtocolResponsesRequest(c, info, converter, request)
 	default:
 		return nil, fmt.Errorf("converter %q does not support Gemini generateContent requests", converter)
 	}
@@ -115,6 +117,9 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	}
 	switch converter {
 	case relayconvert.ConverterNone:
+		if a.route.ForceStoreFalse {
+			request.Store = []byte("false")
+		}
 		return a.convertOpenAICompatibleResponsesRequest(c, info, request)
 	case relayconvert.ConverterOpenAIResponsesToOpenAIChat:
 		return a.convertCrossProtocolChatRequest(c, info, converter, request)
@@ -270,6 +275,9 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 	}
 
 	channel.SetupApiRequestHeader(info, c, header)
+	if a.route.ForceUpstreamStream && a.route.ConvertsToResponses() {
+		header.Set("Accept", "text/event-stream")
+	}
 	auth := a.route.Auth
 	if auth == nil {
 		header.Set("Authorization", "Bearer "+info.ApiKey)
@@ -335,8 +343,14 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	case relayconvert.ConverterClaudeMessagesToOpenAIChat,
 		relayconvert.ConverterGeminiContentToOpenAIChat:
 		return a.openaiAdaptor.DoResponse(c, resp, info)
-	case relayconvert.ConverterOpenAIChatToClaudeMessages,
-		relayconvert.ConverterOpenAIResponsesToClaudeMessages:
+	case relayconvert.ConverterOpenAIResponsesToClaudeMessages:
+		info.UpstreamIsStream = upstreamEventStream(resp, info.IsStream)
+		info.FinalRequestRelayFormat = types.RelayFormatClaude
+		if info.UpstreamIsStream {
+			return claude.ClaudeResponsesStreamHandler(c, resp, info)
+		}
+		return claude.ClaudeHandler(c, resp, info)
+	case relayconvert.ConverterOpenAIChatToClaudeMessages:
 		return a.claudeAdaptor.DoResponse(c, resp, info)
 	case relayconvert.ConverterOpenAIChatToGeminiContent:
 		return a.geminiAdaptor.DoResponse(c, resp, info)
@@ -349,14 +363,34 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		if info.IsStream {
 			return openai.OaiResponsesToChatStreamHandler(c, info, resp)
 		}
+		if a.route.ForceUpstreamStream || upstreamEventStream(resp, false) {
+			return openai.OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+		}
 		return openai.OaiResponsesToChatHandler(c, info, resp)
 	case relayconvert.ConverterOpenAIResponsesToOpenAIChat:
-		if info.IsStream {
+		info.UpstreamIsStream = upstreamEventStream(resp, info.IsStream)
+		if info.UpstreamIsStream {
 			return openai.OaiChatToResponsesStreamHandler(c, info, resp)
 		}
 		return openai.OaiChatToResponsesHandler(c, info, resp)
 	default:
 		return nil, types.NewOpenAIError(fmt.Errorf("unsupported advanced custom converter: %s", a.converter), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+}
+
+// Some compatible upstreams omit Content-Type; retain the negotiated request mode there.
+func upstreamEventStream(resp *http.Response, fallback bool) bool {
+	if resp == nil {
+		return fallback
+	}
+	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	switch media {
+	case "text/event-stream":
+		return true
+	case "application/json":
+		return false
+	default:
+		return fallback
 	}
 }
 
@@ -409,10 +443,7 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 	incomingPath := incomingRequestPath(c, info)
 	route, ok := config.MatchPathForModel(incomingPath, info.OriginModelName)
 	if ok {
-		route.Converter = strings.TrimSpace(route.Converter)
-		if route.Converter == "" {
-			route.Converter = relayconvert.ConverterNone
-		}
+		route.Converter = route.ConverterID()
 		a.route = route
 		a.converter = route.Converter
 		a.resolved = true
@@ -599,9 +630,9 @@ func (a *Adaptor) convertCrossProtocolChatRequest(c *gin.Context, info *relaycom
 	return a.convertOpenAICompatibleRequest(c, info, chatRequest)
 }
 
-// convertCrossProtocolResponsesRequest converts a Claude or Gemini client
+// convertCrossProtocolResponsesRequest converts a Chat, Claude, or Gemini client
 // request for an OpenAI Responses upstream.
-func convertCrossProtocolResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, converter string, request any) (any, error) {
+func (a *Adaptor) convertCrossProtocolResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, converter string, request any) (any, error) {
 	result, err := service.ConvertRequestByID(c, info, converter, request)
 	if err != nil {
 		return nil, err
@@ -609,6 +640,12 @@ func convertCrossProtocolResponsesRequest(c *gin.Context, info *relaycommon.Rela
 	responsesRequest, ok := result.Value.(*dto.OpenAIResponsesRequest)
 	if !ok {
 		return nil, fmt.Errorf("expected OpenAI Responses request, got %T", result.Value)
+	}
+	if a.route.ForceUpstreamStream {
+		responsesRequest.Stream = lo.ToPtr(true)
+	}
+	if a.route.ForceStoreFalse {
+		responsesRequest.Store = []byte("false")
 	}
 	return responsesRequest, nil
 }

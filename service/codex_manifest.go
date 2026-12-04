@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
@@ -38,9 +39,12 @@ func CodexManifest(ctx context.Context, groups, visible []string, version string
 	if version == "" {
 		version = "0.150.0"
 	}
-	entries := visibleCodexMetadata(ctx, groups, visible, version, customRequest)
+	entries, caps := visibleCodexMetadata(ctx, groups, visible, version, customRequest)
 	ordered := make([]common.RawMessage, 0, len(visible))
 	for _, slug := range slices.Sorted(slices.Values(visible)) {
+		if strings.Contains(slug, "*") {
+			continue
+		}
 		entry := entries[slug]
 		if entry == nil {
 			var err error
@@ -68,6 +72,32 @@ func CodexManifest(ctx context.Context, groups, visible []string, version string
 				return nil, err
 			}
 		}
+		if cap := caps[slug]; cap != "" {
+			// Decode only the two policy fields. All other metadata, including
+			// large integers and provider extensions, retains its wire representation.
+			var levels []any
+			field := ojson.GetBytes(entry, "supported_reasoning_levels")
+			if field.IsArray() && common.Unmarshal([]byte(field.Raw), &levels) == nil {
+				metadata := map[string]any{"supported_reasoning_levels": levels, "default_reasoning_level": ojson.GetBytes(entry, "default_reasoning_level").String()}
+				ClampCodexManifestReasoningLevels(metadata, cap)
+				raw, err := common.Marshal(metadata["supported_reasoning_levels"])
+				if err != nil {
+					return nil, err
+				}
+				entry, err = ojson.SetRawBytes(entry, "supported_reasoning_levels", raw)
+				if err != nil {
+					return nil, err
+				}
+				if d, ok := metadata["default_reasoning_level"]; ok {
+					entry, err = ojson.SetBytes(entry, "default_reasoning_level", d)
+				} else {
+					entry, err = ojson.DeleteBytes(entry, "default_reasoning_level")
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		ordered = append(ordered, entry)
 	}
 	return common.Marshal(struct {
@@ -75,10 +105,11 @@ func CodexManifest(ctx context.Context, groups, visible []string, version string
 	}{ordered})
 }
 
-func visibleCodexMetadata(ctx context.Context, groups, visible []string, version string, customRequest AdvancedCustomModelListRequest) manifestModels {
+func visibleCodexMetadata(ctx context.Context, groups, visible []string, version string, customRequest AdvancedCustomModelListRequest) (manifestModels, map[string]string) {
+	caps := make(map[string]string)
 	entries := make(manifestModels)
 	if len(visible) == 0 || len(groups) == 0 {
-		return entries
+		return entries, caps
 	}
 	db := model.DB.WithContext(ctx)
 	names := make(map[string]bool)
@@ -87,36 +118,59 @@ func visibleCodexMetadata(ctx context.Context, groups, visible []string, version
 		names[ratio_setting.RoutingMatchModelName(slug)] = true
 	}
 	var abilities []model.Ability
-	if err := db.Select("channel_id", "model").Where(map[string]any{"group": groups, "enabled": true, "model": slices.Collect(maps.Keys(names))}).Find(&abilities).Error; err != nil {
-		return entries
+	if err := db.Select("channel_id", "model", "group").Where(map[string]any{"group": groups, "enabled": true}).Where("model IN ? OR model LIKE ?", slices.Collect(maps.Keys(names)), "%*").Find(&abilities).Error; err != nil {
+		return entries, caps
 	}
-	served := make(map[int]map[string]bool)
+	byName := make(map[string][]model.Ability)
+	channelIDs := make(map[int]bool)
 	for _, ability := range abilities {
-		if served[ability.ChannelId] == nil {
-			served[ability.ChannelId] = make(map[string]bool)
-		}
-		served[ability.ChannelId][ability.Model] = true
+		byName[ability.Model] = append(byName[ability.Model], ability)
+		channelIDs[ability.ChannelId] = true
 	}
 	var channels []model.Channel
-	types := []int{constant.ChannelTypeOpenAI, constant.ChannelTypeCodex, constant.ChannelTypeAdvancedCustom}
-	err := db.Where("id IN ? AND status = ? AND type IN ?", slices.Collect(maps.Keys(served)), common.ChannelStatusEnabled, types).
-		Order("id").Find(&channels).Error
-	if err != nil {
-		return entries
+	if err := db.Where("id IN ? AND status = ?", slices.Collect(maps.Keys(channelIDs)), common.ChannelStatusEnabled).Order("id").Find(&channels).Error; err != nil {
+		return entries, caps
+	}
+	channelCaps := make(map[int]string, len(channels))
+	for i := range channels {
+		channelCaps[channels[i].Id] = channels[i].GetSetting().MaxReasoningEffort
+	}
+	// List only effort levels supported on every eligible route for the slug.
+	eligible := make(map[int]map[string]bool)
+	for _, slug := range visible {
+		if strings.Contains(slug, "*") {
+			continue
+		}
+		for name := range model.AbilityModelNames(slug) {
+			for _, ability := range byName[name] {
+				cap := ratio_setting.StricterReasoningCap(ratio_setting.GroupReasoningCap(ability.Group), channelCaps[ability.ChannelId])
+				caps[slug] = ratio_setting.StricterReasoningCap(caps[slug], cap)
+				if eligible[ability.ChannelId] == nil {
+					eligible[ability.ChannelId] = make(map[string]bool)
+				}
+				eligible[ability.ChannelId][slug] = true
+			}
+		}
 	}
 	for i := range channels {
 		ch := &channels[i]
+		if len(eligible[ch.Id]) == 0 {
+			continue
+		}
+		if ch.Type != constant.ChannelTypeAdvancedCustom && ch.Type != constant.ChannelTypeOpenAI && ch.Type != constant.ChannelTypeCodex {
+			continue
+		}
 		endpoints, headers := codexManifestEndpoints(ch, version, customRequest)
 		for _, endpoint := range endpoints {
 			if ctx.Err() != nil {
-				return entries
+				return entries, caps
 			}
 			found, err := channelManifest(ctx, ch, endpoint, version, headers)
 			if err != nil {
 				continue
 			}
-			for _, slug := range visible {
-				if entries[slug] == nil && found[slug] != nil && (served[ch.Id][slug] || served[ch.Id][ratio_setting.RoutingMatchModelName(slug)]) {
+			for slug := range eligible[ch.Id] {
+				if entries[slug] == nil && found[slug] != nil {
 					entries[slug] = found[slug]
 				}
 			}
@@ -126,7 +180,7 @@ func visibleCodexMetadata(ctx context.Context, groups, visible []string, version
 			break
 		}
 	}
-	return entries
+	return entries, caps
 }
 
 func codexManifestEndpoints(ch *model.Channel, version string, customRequest AdvancedCustomModelListRequest) ([]string, http.Header) {
@@ -276,8 +330,7 @@ func channelManifest(ctx context.Context, ch *model.Channel, endpoint, version s
 // ClampCodexManifestReasoningLevels edits a caller-owned JSON object. If no
 // supported preset survives the cap, leave the default unspecified.
 func ClampCodexManifestReasoningLevels(entry map[string]any, maxEffort string) {
-	levels := []string{"none", "minimal", "low", "medium", "high", "xhigh"}
-	capRank := slices.Index(levels, maxEffort)
+	capRank := ratio_setting.ReasoningEffortRank(maxEffort)
 	if capRank < 0 {
 		return
 	}
@@ -286,24 +339,26 @@ func ClampCodexManifestReasoningLevels(entry map[string]any, maxEffort string) {
 		return
 	}
 	allowed := make([]any, 0, len(presets))
-	best := -1
+	best := ""
 	defaultAllowed := false
 	for _, preset := range presets {
 		p, _ := preset.(map[string]any)
 		effort, _ := p["effort"].(string)
-		rank := slices.Index(levels, effort)
+		rank := ratio_setting.ReasoningEffortRank(effort)
 		if rank >= 0 && rank <= capRank {
 			allowed = append(allowed, preset)
-			best = max(best, rank)
+			if rank > ratio_setting.ReasoningEffortRank(best) {
+				best = effort
+			}
 			defaultAllowed = defaultAllowed || effort == entry["default_reasoning_level"]
 		}
 	}
 	entry["supported_reasoning_levels"] = allowed
 	if !defaultAllowed {
-		if best < 0 {
+		if best == "" {
 			delete(entry, "default_reasoning_level")
 		} else {
-			entry["default_reasoning_level"] = levels[best]
+			entry["default_reasoning_level"] = best
 		}
 	}
 }

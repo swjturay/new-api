@@ -16,19 +16,21 @@ type ClaudeMetadata struct {
 }
 
 type ClaudeMediaMessage struct {
-	Type         string               `json:"type,omitempty"`
-	Text         *string              `json:"text,omitempty"`
-	Model        string               `json:"model,omitempty"`
-	Source       *ClaudeMessageSource `json:"source,omitempty"`
-	Usage        *ClaudeUsage         `json:"usage,omitempty"`
-	StopReason   *string              `json:"stop_reason,omitempty"`
-	PartialJson  *string              `json:"partial_json,omitempty"`
-	Role         string               `json:"role,omitempty"`
-	Thinking     *string              `json:"thinking,omitempty"`
-	Data         string               `json:"data,omitempty"`
-	Signature    string               `json:"signature,omitempty"`
-	Delta        string               `json:"delta,omitempty"`
-	CacheControl json.RawMessage      `json:"cache_control,omitempty"`
+	Type             string               `json:"type,omitempty"`
+	Text             *string              `json:"text,omitempty"`
+	Model            string               `json:"model,omitempty"`
+	Source           *ClaudeMessageSource `json:"source,omitempty"`
+	Usage            *ClaudeUsage         `json:"usage,omitempty"`
+	StopReason       *string              `json:"stop_reason,omitempty"`
+	PartialJson      *string              `json:"partial_json,omitempty"`
+	Role             string               `json:"role,omitempty"`
+	ReasoningContent *string              `json:"reasoning_content,omitempty"`
+	Reasoning        *string              `json:"reasoning,omitempty"`
+	Thinking         *string              `json:"thinking,omitempty"`
+	Data             string               `json:"data,omitempty"`
+	Signature        string               `json:"signature,omitempty"`
+	Delta            string               `json:"delta,omitempty"`
+	CacheControl     json.RawMessage      `json:"cache_control,omitempty"`
 
 	// Text blocks and citations_delta events.
 	Citations json.RawMessage `json:"citations,omitempty"`
@@ -48,6 +50,16 @@ type ClaudeMediaMessage struct {
 	Input     any    `json:"input,omitempty"`
 	Content   any    `json:"content,omitempty"`
 	ToolUseId string `json:"tool_use_id,omitempty"`
+}
+
+// ThinkingText accepts native Anthropic blocks and compatible providers' effort text aliases.
+func (c *ClaudeMediaMessage) ThinkingText() *string {
+	for _, text := range [...]*string{c.Thinking, c.ReasoningContent, c.Reasoning} {
+		if text != nil && *text != "" {
+			return text
+		}
+	}
+	return nil
 }
 
 func (c *ClaudeMediaMessage) SetText(s string) {

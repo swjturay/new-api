@@ -826,11 +826,20 @@ function normalizeAdvancedCustomRoute(
   const nextRoute: AdvancedCustomRoute = {
     incoming_path: route.incoming_path || '',
     upstream_path: getAdvancedCustomRouteUpstreamPath(route),
-    converter: route.converter || 'none',
+    converter:
+      route.converter === 'openai_chat_to_openai_responses'
+        ? 'openai_chat_completions_to_openai_responses'
+        : route.converter || 'none',
   }
   const models = normalizeAdvancedCustomRouteModels(route.models)
   if (models.length > 0) {
     nextRoute.models = models
+  }
+  if (route.force_upstream_stream === true) {
+    nextRoute.force_upstream_stream = true
+  }
+  if (route.force_store_false === true) {
+    nextRoute.force_store_false = true
   }
   if (route.pass_through_body_enabled === true) {
     nextRoute.pass_through_body_enabled = true

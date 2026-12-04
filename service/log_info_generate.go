@@ -112,6 +112,10 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
+	if relayInfo.RequestedReasoningEffort != "" {
+		other.SetPublic("requested_reasoning_effort", relayInfo.RequestedReasoningEffort)
+		other.SetPublic("effective_reasoning_effort", relayInfo.EffectiveReasoningEffort)
+	}
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
 	}
