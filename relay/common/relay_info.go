@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1210,6 +1211,75 @@ func FailTaskInfo(reason string) *TaskInfo {
 	}
 }
 
+// StripServiceTier removes every top-level occurrence, including escaped keys.
+// Build an owned result only after the first removal. Member offsets let us
+// copy retained values verbatim without moving the rest for each duplicate.
+func StripServiceTier(data []byte) []byte {
+	start := bytes.IndexByte(data, '{')
+	if start < 0 {
+		return data
+	}
+	root := ojson.GetBytesNoCopy(data, "@this")
+	if !root.IsObject() {
+		return data
+	}
+	end := start + 1
+	var out []byte
+	kept := false
+	root.ForEach(func(key, value ojson.Result) bool {
+		next := value.Index + len(value.Raw)
+		if key.Str == "service_tier" {
+			if out == nil {
+				out = make([]byte, 0, len(data))
+				out = append(out, data[:end]...)
+			}
+		} else {
+			if out != nil {
+				if !kept {
+					// Drop the leading comma after removed initial members.
+					end = key.Index
+				}
+				out = append(out, data[end:next]...)
+			}
+			kept = true
+		}
+		end = next
+		return true
+	})
+	if out == nil {
+		return data
+	}
+	return append(out, data[end:]...)
+}
+
+// ApplyBillingServiceTier selects the frozen pricing input for this attempt.
+// An allowed retry can restore the original input after a filtered attempt.
+func (info *RelayInfo) ApplyBillingServiceTier(c *gin.Context, allow bool) bool {
+	const retryBodyKey = "billing_original_service_tier_body"
+	input := info.BillingRequestInput
+	if input == nil {
+		return false
+	}
+	if original, ok := common.GetContextKeyType[[]byte](c, retryBodyKey); ok {
+		if !allow {
+			return false
+		}
+		input.Body = original
+		c.Set(retryBodyKey, nil)
+		return true
+	}
+	if allow {
+		return false
+	}
+	filtered := StripServiceTier(input.Body)
+	if len(filtered) == len(input.Body) {
+		return false
+	}
+	c.Set(retryBodyKey, input.Body)
+	input.Body = filtered
+	return true
+}
+
 // DeleteJSONMember removes every copy of the member at path. A client body
 // may repeat a key, and most upstream parsers read the last copy, so a
 // surviving copy could reach the upstream after the gateway removed or
@@ -1284,7 +1354,7 @@ func FilterConvertedRequestFields(jsonData []byte, channelOtherSettings dto.Chan
 	var disabled []string
 	// 默认移除 service_tier，除非明确允许（避免额外计费风险）
 	if !channelOtherSettings.AllowServiceTier {
-		disabled = append(disabled, "service_tier")
+		jsonData = StripServiceTier(jsonData)
 	}
 
 	// 默认移除 inference_geo，除非明确允许（避免在未授权情况下透传数据驻留区域）

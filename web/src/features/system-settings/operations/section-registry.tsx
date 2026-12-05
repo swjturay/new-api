@@ -33,6 +33,8 @@ const OPERATIONS_SECTIONS = [
     build: (settings: OperationsSettings) => (
       <SystemBehaviorSection
         defaultValues={{
+          DefaultRegisterSubscriptionPlanIDs:
+            settings.DefaultRegisterSubscriptionPlanIDs,
           DepartmentOptions: settings.DepartmentOptions,
           DefaultCollapseSidebar: settings.DefaultCollapseSidebar,
           DemoSiteEnabled: settings.DemoSiteEnabled,

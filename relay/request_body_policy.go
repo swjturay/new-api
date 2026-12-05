@@ -86,6 +86,9 @@ func finalizeRequestPolicy(info *relaycommon.RelayInfo, data []byte) ([]byte, er
 			}
 		}
 	}
+	if !info.ChannelOtherSettings.AllowServiceTier {
+		data = relaycommon.StripServiceTier(data)
+	}
 	cap := info.MaxReasoningEffort
 	if cap == "" {
 		return data, nil
@@ -126,20 +129,43 @@ func finalizeRequestPolicy(info *relaycommon.RelayInfo, data []byte) ([]byte, er
 }
 
 // A mapped multipart edit retains the boundary, file parts, and extension fields.
-func rewriteMultipartModel(storage common.BodyStorage, boundary, model string) ([]byte, error) {
+func rewriteMultipartBody(storage common.BodyStorage, boundary, model string, stripTier bool) ([]byte, error) {
 	r, err := storage.NewReader()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
 	reader := multipart.NewReader(r, boundary)
+	// Most uploads have no tier field. Keep their original storage and bytes.
+	if model == "" {
+		for {
+			part, err := reader.NextRawPart()
+			if err == io.EOF {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if part.FormName() == "service_tier" && part.FileName() == "" {
+				break
+			}
+		}
+		replay, err := storage.NewReader()
+		if err != nil {
+			return nil, err
+		}
+		defer replay.Close()
+		reader = multipart.NewReader(replay, boundary)
+	}
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 	if err = writer.SetBoundary(boundary); err != nil {
 		return nil, err
 	}
-	if err := writer.WriteField("model", model); err != nil {
-		return nil, err
+	if model != "" {
+		if err := writer.WriteField("model", model); err != nil {
+			return nil, err
+		}
 	}
 	for {
 		part, err := reader.NextRawPart()
@@ -149,7 +175,7 @@ func rewriteMultipartModel(storage common.BodyStorage, boundary, model string) (
 		if err != nil {
 			return nil, err
 		}
-		if part.FormName() == "model" && part.FileName() == "" {
+		if part.FileName() == "" && ((model != "" && part.FormName() == "model") || (stripTier && part.FormName() == "service_tier")) {
 			continue
 		}
 		dst, err := writer.CreatePart(part.Header)
@@ -169,34 +195,56 @@ func rewriteMultipartModel(storage common.BodyStorage, boundary, model string) (
 // The incoming storage remains available to retries. Egress plugins inspect the
 // patched bytes when this attempt needs a distinct upstream body.
 func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) (common.ReplayableBody, io.Closer, *types.NewAPIError) {
-	mapped := info.IsModelMapped && info.UpstreamModelName != "" && info.RelayFormat != types.RelayFormatGemini
+	mapped := info.IsModelMapped && info.UpstreamModelName != "" && info.RelayFormat != types.RelayFormatGemini && info.RelayFormat != types.RelayFormatRerank
 	route := info.AdvancedCustomRoute
 	forceStore := route != nil && route.ForceStoreFalse && info.RelayFormat == types.RelayFormatOpenAIResponses
 	var closer io.Closer = http.NoBody
 	checkEffort := info.MaxReasoningEffort != "" && info.RequestedReasoningEffort != ""
-	if mapped || forceStore || checkEffort {
-		var data []byte
-		var err error
-		media, params, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
-		if media == "multipart/form-data" {
-			data, err = rewriteMultipartModel(storage, params["boundary"], info.UpstreamModelName)
+	media, params, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	var data []byte
+	var err error
+	stripTier := !info.ChannelOtherSettings.AllowServiceTier
+	multipartBody := media == "multipart/form-data" && params["boundary"] != ""
+	if multipartBody {
+		model := ""
+		if mapped {
+			model = info.UpstreamModelName
+		}
+		if mapped || stripTier {
+			data, err = rewriteMultipartBody(storage, params["boundary"], model, stripTier)
+		}
+	} else {
+		needsBody := mapped || forceStore || checkEffort
+		if stripTier && !needsBody && storage.IsDisk() {
+			var fields []ojson.Result
+			fields, err = common.ReadBodyJSONFields(storage, "service_tier")
+			needsBody = err == nil && fields[0].Exists()
 		} else {
-			data, err = storage.Bytes()
+			needsBody = needsBody || stripTier
+		}
+		if needsBody && err == nil {
+			var original []byte
+			original, err = storage.Bytes()
+			data = original
 			if err == nil && mapped {
 				data, err = ojson.SetBytes(data, "model", info.UpstreamModelName)
 			}
 			if err == nil {
 				data, err = finalizeRequestPolicy(info, data)
 			}
+			if !mapped && !forceStore && !checkEffort && len(data) == len(original) {
+				data = nil
+			}
 		}
-		if err == nil {
-			storage, err = common.CreateBodyStorage(data)
-		}
-		if err != nil {
-			return nil, nil, types.NewError(fmt.Errorf("prepare pass-through request: %w", err), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-		}
+	}
+	if err == nil && data != nil {
+		storage, err = common.CreateBodyStorage(data)
 		closer = storage
 	}
+	if err != nil {
+		return nil, nil, types.NewError(fmt.Errorf("prepare pass-through request: %w", err), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	info.ApplyBillingServiceTier(c, !stripTier)
 	if apiErr := requestplugin.PassThrough(c, info, storage); apiErr != nil {
 		closer.Close()
 		return nil, nil, apiErr

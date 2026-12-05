@@ -37,12 +37,14 @@ test.each(['invoke_model', 'mantle'] as const)(
       models: 'claude-opus-4-7',
       aws_api_type: apiType,
       aws_key_type: 'api_key',
+      allow_service_tier: true,
       settings: '{"custom_option":true}',
     })
     const payload = transformFormDataToCreatePayload(form).channel
     expect(JSON.parse(payload.settings ?? '{}')).toMatchObject({
       aws_api_type: apiType,
       aws_key_type: 'api_key',
+      allow_service_tier: true,
       custom_option: true,
     })
     const channel = channelSchema.parse({

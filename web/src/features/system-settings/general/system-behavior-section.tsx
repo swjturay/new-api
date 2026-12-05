@@ -17,10 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQuery } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { MultiSelect } from '@/components/multi-select'
 import {
   Form,
   FormControl,
@@ -32,6 +34,9 @@ import {
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { getAdminPlans } from '@/features/subscriptions/api'
+import { formatResetPeriod } from '@/features/subscriptions/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   SettingsForm,
@@ -44,6 +49,7 @@ import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const behaviorSchema = z.object({
+  DefaultRegisterSubscriptionPlanIDs: z.array(z.number().int().positive()),
   DepartmentOptions: z
     .array(z.string())
     .transform((names) => [
@@ -70,6 +76,11 @@ export function SystemBehaviorSection({
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
 
+  const plans = useQuery({
+    queryKey: ['admin-subscription-plans', 'registration'],
+    queryFn: async () => requireServerSuccess(await getAdminPlans()).data ?? [],
+  })
+
   const form = useForm({
     resolver: zodResolver(behaviorSchema),
     defaultValues,
@@ -81,7 +92,7 @@ export function SystemBehaviorSection({
     const updates = Object.entries(data).filter(([key, value]) =>
       Array.isArray(value)
         ? JSON.stringify(value) !==
-          JSON.stringify(defaultValues.DepartmentOptions)
+          JSON.stringify(defaultValues[key as keyof BehaviorFormValues])
         : value !== defaultValues[key as keyof BehaviorFormValues]
     )
 
@@ -100,6 +111,39 @@ export function SystemBehaviorSection({
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
+          />
+          <FormField
+            control={form.control}
+            name='DefaultRegisterSubscriptionPlanIDs'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel htmlFor='registration-plans'>
+                  {t('Default plans for self-registration')}
+                </FormLabel>
+                <MultiSelect
+                  id='registration-plans'
+                  placeholder={t('Default plans for self-registration')}
+                  disabled={!plans.isSuccess}
+                  options={(plans.data ?? [])
+                    .filter(({ plan }) => plan.enabled)
+                    .map(({ plan }) => ({
+                      value: String(plan.id),
+                      label: plan.title,
+                      hint: formatResetPeriod(plan, t),
+                    }))}
+                  selected={field.value.map(String)}
+                  onChange={(ids) =>
+                    field.onChange(ids.map(Number).sort((a, b) => a - b))
+                  }
+                />
+                <FormDescription>
+                  {t(
+                    'Only one default subscription plan can change the user group'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
           />
           <FormField
             control={form.control}

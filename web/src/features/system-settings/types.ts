@@ -361,6 +361,7 @@ export type BillingSettings = {
 }
 
 export type OperationsSettings = {
+  DefaultRegisterSubscriptionPlanIDs: number[]
   DepartmentOptions: string[]
   DefaultCollapseSidebar: boolean
   DemoSiteEnabled: boolean

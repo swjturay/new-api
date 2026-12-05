@@ -19,6 +19,32 @@ func quotaConversion(exprOutput float64, snap *BillingSnapshot) float64 {
 	}
 }
 
+// EstimateRequestQuota prices the reservation using the channel's effective
+// request. The same calculation applies when failover changes its tier policy.
+func (snap *BillingSnapshot) EstimateRequestQuota(request RequestInput) error {
+	params := TokenParams{
+		P:   float64(snap.EstimatedPromptTokens),
+		C:   float64(snap.EstimatedCompletionTokens),
+		Len: float64(snap.EstimatedPromptTokens),
+	}
+	cost, trace, err := RunExprByHashWithRequest(snap.ExprString, snap.ExprHash, params, request)
+	if err != nil {
+		return err
+	}
+	before := quotaConversion(cost, snap)
+	if trace.BillingUnit != BillingUnitRequest && snap.PreConsumeMultiplier != 0 {
+		before *= snap.PreConsumeMultiplier
+	}
+	quota, err := QuotaRoundStrict(before * snap.GroupRatio)
+	if err != nil {
+		return err
+	}
+	snap.EstimatedQuotaBeforeGroup, snap.EstimatedQuotaAfterGroup = before, quota
+	snap.EstimatedTier, snap.EstimatedBillingUnit = trace.MatchedTier, trace.BillingUnit
+	snap.EstimatedFixedPrice, snap.EstimatedImageCount = trace.FixedPrice, trace.ImageCount
+	return nil
+}
+
 // ComputeTieredQuota runs the Expr from a frozen BillingSnapshot against
 // actual token counts and returns the settlement result.
 func ComputeTieredQuota(snap *BillingSnapshot, params TokenParams) (TieredResult, error) {

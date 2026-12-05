@@ -1,11 +1,13 @@
 package relay
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -795,5 +799,84 @@ func TestResponsesWSErrorAttribution(t *testing.T) {
 			assert.Equal(t, tc.ambiguous, ambiguous)
 			assert.Equal(t, tc.controlError, controlError)
 		})
+	}
+}
+
+// The upgrader takes ownership of the server end of the in-process connection.
+type wsPipeWriter struct {
+	*httptest.ResponseRecorder
+	conn   net.Conn
+	buffer *bufio.ReadWriter
+}
+
+func (w wsPipeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, w.buffer, nil
+}
+
+func TestResponsesWebSocketPassThroughServiceTier(t *testing.T) {
+	client, server := net.Pipe()
+	done := make(chan struct{})
+	defer func() {
+		client.Close()
+		server.Close()
+		<-done
+	}()
+	require.NoError(t, client.SetDeadline(time.Now().Add(5*time.Second)))
+	require.NoError(t, server.SetDeadline(time.Now().Add(5*time.Second)))
+	received := make(chan []byte, 4)
+	go func() {
+		defer close(done)
+		defer close(received)
+		buffer := bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server))
+		req, err := http.ReadRequest(buffer.Reader)
+		if !assert.NoError(t, err) {
+			return
+		}
+		upgrader := websocket.Upgrader{}
+		ws, err := upgrader.Upgrade(wsPipeWriter{httptest.NewRecorder(), server, buffer}, req, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer ws.Close()
+		for range 4 {
+			_, frame, err := ws.ReadMessage()
+			if !assert.NoError(t, err) {
+				return
+			}
+			received <- frame
+		}
+	}()
+	dialer := websocket.Dialer{NetDialContext: func(context.Context, string, string) (net.Conn, error) { return client, nil }}
+	target, _, err := dialer.Dial("ws://upstream.test/v1/responses", nil)
+	require.NoError(t, err)
+	defer target.Close()
+	session := &responsesWSSession{target: target}
+	for _, allow := range []bool{false, true} {
+		for _, raw := range []string{
+			`{"type":"response.create","model":"m","input":"hi","service_tier":"priority"}`,
+			`{"type":"response.create","service_tier":"outer","response":{"model":"m","input":"hi","service_tier":"priority"}}`,
+		} {
+			create, _, err := normalizeResponsesWSTestMessage([]byte(raw))
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(create.Body))
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, create.Request.Model)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: allow})
+			info := relaycommon.GenRelayInfoResponses(c, &create.Request)
+			info.BillingRequestInput = &billingexpr.RequestInput{Body: create.Body}
+			payload, apiErr := buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
+			common.CleanupBodyStorage(c)
+			require.Nil(t, apiErr)
+			require.NoError(t, session.writeTarget(websocket.TextMessage, payload))
+			frame := <-received
+			want := `{"type":"response.create","model":"m","input":"hi"}`
+			if allow {
+				want = `{"type":"response.create","model":"m","input":"hi","service_tier":"priority"}`
+			}
+			assert.Equal(t, allow, ojson.GetBytesNoCopy(info.BillingRequestInput.Body, "service_tier").Exists())
+			assert.JSONEq(t, want, string(frame))
+		}
 	}
 }

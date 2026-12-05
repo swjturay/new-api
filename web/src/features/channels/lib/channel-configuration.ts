@@ -24,6 +24,7 @@ import {
   CHANNEL_TYPE_TASK_PLUGIN,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   MODEL_FETCHABLE_TYPES,
+  FIELD_PASSTHROUGH_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from './advanced-custom'
@@ -182,8 +183,11 @@ export function getChannelConfigurationState(
       values.system_prompt_override
     ),
     fieldPassthrough: Boolean(
+      (relays &&
+        FIELD_PASSTHROUGH_TYPES.has(values.type) &&
+        values.allow_service_tier) ||
       ((openaiPassthrough || claudePassthrough) &&
-        (values.allow_service_tier || values.allow_inference_geo)) ||
+        values.allow_inference_geo) ||
       (openaiPassthrough &&
         (values.disable_store ||
           values.allow_safety_identifier ||

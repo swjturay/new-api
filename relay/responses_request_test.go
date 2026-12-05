@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,11 +14,14 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
@@ -214,4 +218,108 @@ func TestPassThroughEffortCapsOnNativeProtocols(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPassThroughStrippedTierSettlement(t *testing.T) {
+	const expr = `param("service_tier") == "priority" ? tier("fast", p * 8) : tier("standard", p)`
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(k, v string) error { saved[k] = v; return nil }))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	prices, err := common.Marshal(map[string]string{"tier-policy-test": expr})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":         `{"tier-policy-test":"tiered_expr"}`,
+		"billing_setting.billing_expr":         string(prices),
+		"group_ratio_setting.group_ratio":      `{"default":1}`,
+		"quota_setting.pre_consume_multiplier": "1",
+	}))
+	raw := []byte(`  {"service\u005ftier":"priority", "model":"test","service_tier":"priority","nested":{"service_tier":"keep"},"service\u005ftier":"priority"} `)
+	for _, contentType := range []string{"application/json", "multipart/form-data"} {
+		t.Run(contentType, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", bytes.NewReader(raw))
+			c.Request.Header.Set("Content-Type", contentType)
+			// Also exercise the bounded JSON-field lookup on disk-backed requests.
+			if contentType == "multipart/form-data" {
+				previous := common.GetDiskCacheConfig()
+				common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, MaxSizeMB: 16, Path: t.TempDir()})
+				t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
+			}
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			if contentType == "multipart/form-data" {
+				require.True(t, storage.IsDisk())
+			}
+			defer common.CleanupBodyStorage(c)
+			info := &relaycommon.RelayInfo{
+				ChannelMeta:     &relaycommon.ChannelMeta{},
+				OriginModelName: "tier-policy-test", UsingGroup: "default", UserGroup: "default",
+				Billing: &recordedSettlement{},
+			}
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{})
+			_, err = helper.ModelPriceHelper(c, info, 100, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			require.Equal(t, "standard", info.TieredBillingSnapshot.EstimatedTier)
+			for _, allow := range []bool{false, true, false} {
+				info.ChannelOtherSettings.AllowServiceTier = allow
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, info.ChannelOtherSettings)
+				require.Nil(t, service.PrepareTieredBillingForSelectedGroup(c, info))
+				body, closer, apiErr := passThroughBody(c, info, storage)
+				require.Nil(t, apiErr)
+				wire, err := io.ReadAll(body)
+				require.NoError(t, err)
+				require.NoError(t, closer.Close())
+				ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: 100})
+				require.True(t, ok)
+				require.NotNil(t, result)
+				if allow {
+					assert.Equal(t, raw, wire)
+					assert.Equal(t, "fast", info.TieredBillingSnapshot.EstimatedTier)
+					assert.Equal(t, 400, quota)
+					assert.Equal(t, quota, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+				} else {
+					assert.JSONEq(t, `{"model":"test","nested":{"service_tier":"keep"}}`, string(wire))
+					assert.NotContains(t, string(wire), `service\u005ftier`)
+					assert.Equal(t, "standard", result.MatchedTier)
+					assert.Equal(t, "standard", info.TieredBillingSnapshot.EstimatedTier)
+					assert.Equal(t, 50, quota)
+					assert.Equal(t, quota, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+				}
+			}
+		})
+	}
+}
+
+func TestPassThroughMultipartStripsTierPreservingFiles(t *testing.T) {
+	var raw bytes.Buffer
+	writer := multipart.NewWriter(&raw)
+	require.NoError(t, writer.WriteField("service_tier", "priority"))
+	require.NoError(t, writer.WriteField("model", "test"))
+	file, err := writer.CreateFormFile("service_tier", "tier.bin")
+	require.NoError(t, err)
+	_, err = file.Write([]byte{0, 255, 1})
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/images/edits", &raw)
+	c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+	storage, err := common.GetBodyStorage(c)
+	require.NoError(t, err)
+	defer common.CleanupBodyStorage(c)
+	body, closer, apiErr := passThroughBody(c, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}, storage)
+	require.Nil(t, apiErr)
+	defer closer.Close()
+	form, err := multipart.NewReader(body, writer.Boundary()).ReadForm(1024)
+	require.NoError(t, err)
+	defer form.RemoveAll()
+	assert.Equal(t, map[string][]string{"model": {"test"}}, form.Value)
+	require.Len(t, form.File["service_tier"], 1)
+	f := form.File["service_tier"][0]
+	assert.Equal(t, "tier.bin", f.Filename)
+	r, err := f.Open()
+	require.NoError(t, err)
+	defer r.Close()
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{0, 255, 1}, data)
 }

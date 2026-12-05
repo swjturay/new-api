@@ -72,6 +72,9 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 			return newAPIErrorFromParamOverride(err)
 		}
 	}
+	if !info.ChannelOtherSettings.AllowServiceTier {
+		jsonData = relaycommon.StripServiceTier(jsonData)
+	}
 	if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
 		return newAPIError
 	}

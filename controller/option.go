@@ -185,11 +185,24 @@ func writePasskeyDomainSettingsError(c *gin.Context, err error) {
 }
 
 func UpdateOption(c *gin.Context) {
-	var option OptionUpdateRequest
-	err := common.DecodeJson(c.Request.Body, &option)
+	var raw struct {
+		Key   string            `json:"key"`
+		Value common.RawMessage `json:"value"`
+	}
+	err := common.DecodeJson(c.Request.Body, &raw)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
+	}
+	option := OptionUpdateRequest{Key: raw.Key}
+	if raw.Key == setting.RegisterSubscriptionPlansOption {
+		// Preserve integer literals in native arrays, including IDs beyond float64 precision.
+		option.Value = common.JsonRawMessageToString(raw.Value)
+	} else if len(raw.Value) != 0 {
+		if err := common.Unmarshal(raw.Value, &option.Value); err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
 	}
 	if option.Key == "DepartmentOptions" {
 		if names, ok := option.Value.([]any); ok {

@@ -534,6 +534,7 @@ export const MODEL_FETCHABLE_TYPES = new Set([
 export const FIELD_PASSTHROUGH_TYPES = new Set([
   1,
   14,
+  33,
   57,
   58,
   59,

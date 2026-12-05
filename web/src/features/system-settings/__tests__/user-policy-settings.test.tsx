@@ -51,9 +51,11 @@ afterEach(() => {
 })
 
 it('saves only the department dictionary as a JSON string array', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
   const put = renderSection(
     <SystemBehaviorSection
       defaultValues={{
+        DefaultRegisterSubscriptionPlanIDs: [],
         DepartmentOptions: ['Sales'],
         DefaultCollapseSidebar: false,
         DemoSiteEnabled: false,
@@ -107,6 +109,63 @@ it('rejects a negative global concurrency limit and saves zero as unlimited', as
     expect(put).toHaveBeenCalledWith('/api/option/', {
       key: 'DefaultUserMaxConcurrency',
       value: '0',
+    })
+  )
+})
+
+it('selects enabled registration plans and saves their numeric IDs', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: [
+          {
+            plan: {
+              id: 1,
+              title: 'General',
+              enabled: true,
+              quota_reset_period: 'daily',
+            },
+          },
+          {
+            plan: {
+              id: 2,
+              title: 'Vendor',
+              enabled: true,
+              quota_reset_period: 'daily',
+            },
+          },
+          { plan: { id: 3, title: 'Retired', enabled: false } },
+        ],
+      },
+    })
+  const put = renderSection(
+    <SystemBehaviorSection
+      defaultValues={{
+        DepartmentOptions: [],
+        DefaultRegisterSubscriptionPlanIDs: [1],
+        DefaultCollapseSidebar: false,
+        DemoSiteEnabled: false,
+        SelfUseModeEnabled: false,
+      }}
+    />
+  )
+  const selector = screen.getByRole('combobox', {
+    name: 'Default plans for self-registration',
+  })
+  await waitFor(() => expect(selector).toBeEnabled())
+  await userEvent.click(selector)
+  expect(get).toHaveBeenCalledWith('/api/subscription/admin/plans')
+  expect(screen.queryByRole('option', { name: /Retired/ })).toBeNull()
+  await userEvent.click(screen.getByRole('option', { name: /General/ }))
+  await userEvent.click(screen.getByRole('option', { name: /Vendor/ }))
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'DefaultRegisterSubscriptionPlanIDs',
+      value: '[2]',
     })
   )
 })

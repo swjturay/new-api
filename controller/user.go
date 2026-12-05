@@ -283,21 +283,35 @@ func Register(c *gin.Context) {
 	if common.EmailVerificationEnabled {
 		cleanUser.Email = user.Email
 	}
-	if err := cleanUser.Insert(inviterId); err != nil {
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := cleanUser.InsertWithTx(tx, inviterId); err != nil {
+			return err
+		}
+		ids := setting.GetDefaultRegisterSubscriptionPlanIDs()
+		if len(ids) == 0 || !operation_setting.IsPaymentComplianceConfirmed() {
+			return nil
+		}
+		plans, err := model.RegistrationPlans(tx, ids)
+		if err != nil {
+			return err
+		}
+		for i := range plans {
+			if _, err := model.CreateUserSubscriptionFromPlanTx(tx, cleanUser.Id, &plans[i], "register"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
-		common.ApiError(c, err)
+		common.SysError(common.LogText("user registration failed: %v", err))
+		common.ApiErrorT(c, "Database error, please contact the administrator")
 		return
 	}
-
-	// 获取插入后的用户ID
-	var insertedUser model.User
-	if err := model.DB.Where("username = ?", cleanUser.Username).First(&insertedUser).Error; err != nil {
-		common.ApiErrorT(c, "User registration failed or user ID retrieval failed")
-		return
-	}
+	cleanUser.FinishInsert(inviterId)
 	// 生成默认令牌
 	if constant.GenerateDefaultToken {
 		key, err := common.GenerateKey()
@@ -308,7 +322,7 @@ func Register(c *gin.Context) {
 		}
 		// 生成默认令牌
 		token := model.Token{
-			UserId:             insertedUser.Id, // 使用插入后的用户ID
+			UserId:             cleanUser.Id,
 			Name:               i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username}),
 			Key:                key,
 			CreatedTime:        common.GetTimestamp(),

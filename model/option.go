@@ -36,6 +36,8 @@ func InitOptionMap() {
 
 	common.OptionMap["DefaultUserMaxConcurrency"] = "0"
 	setting.DefaultUserMaxConcurrency.Store(0)
+	common.OptionMap[setting.RegisterSubscriptionPlansOption] = "[]"
+	setting.SetDefaultRegisterSubscriptionPlanIDs(nil)
 	common.OptionMap["DepartmentOptions"] = setting.DefaultDepartmentOptions
 	// 添加原有的系统配置
 	common.OptionMap["FileUploadPermission"] = strconv.Itoa(common.FileUploadPermission)
@@ -298,7 +300,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == "DefaultUserMaxConcurrency" || key == "DepartmentOptions" {
+	if key == "DefaultUserMaxConcurrency" || key == "DepartmentOptions" || key == setting.RegisterSubscriptionPlansOption {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -328,6 +330,32 @@ func UpdateOption(key string, value string) error {
 	BumpSyncTopic(SyncTopicOptions)
 	// Update OptionMap
 	return updateOptionMap(key, value)
+}
+
+// Check the selected plans and persist their normalized IDs in the same transaction.
+func normalizeRegistrationPlanOption(tx *gorm.DB, options map[string]string) error {
+	raw, ok := options[setting.RegisterSubscriptionPlansOption]
+	if !ok {
+		return nil
+	}
+	ids, normalized, err := setting.NormalizeRegisterSubscriptionPlanIDs(raw)
+	if err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		if !operation_setting.IsPaymentComplianceConfirmed() {
+			return common.NewMessage("Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
+		}
+		plans, err := RegistrationPlans(tx, ids)
+		if err != nil {
+			return err
+		}
+		if len(plans) != len(ids) {
+			return common.NewMessage("One or more subscription plans are missing or disabled")
+		}
+	}
+	options[setting.RegisterSubscriptionPlansOption] = normalized
+	return nil
 }
 
 // UpdateOptionsBulk persists multiple key/value pairs in a single database
@@ -380,6 +408,12 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if _, ok := values[setting.RegisterSubscriptionPlansOption]; ok {
+			values = maps.Clone(values)
+			if err := normalizeRegistrationPlanOption(tx, values); err != nil {
+				return err
+			}
+		}
 		for k, v := range values {
 			option := Option{Key: k}
 			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
@@ -416,6 +450,14 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	if key == setting.RegisterSubscriptionPlansOption {
+		ids, normalized, err := setting.NormalizeRegisterSubscriptionPlanIDs(value)
+		if err != nil {
+			return err
+		}
+		setting.SetDefaultRegisterSubscriptionPlanIDs(ids)
+		value = normalized
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理

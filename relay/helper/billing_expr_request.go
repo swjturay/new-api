@@ -2,6 +2,7 @@ package helper
 
 import (
 	"maps"
+	"mime"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -117,7 +118,11 @@ func cloneRequestInput(src billingexpr.RequestInput) billingexpr.RequestInput {
 
 func isJSONContentType(contentType string) bool {
 	contentType = strings.ToLower(strings.TrimSpace(contentType))
-	return strings.HasPrefix(contentType, "application/json")
+	if strings.HasPrefix(contentType, "application/json") {
+		return true
+	}
+	media, params, err := mime.ParseMediaType(contentType)
+	return err == nil && media == "multipart/form-data" && params["boundary"] == ""
 }
 
 func cloneStringMap(src map[string]string) map[string]string {

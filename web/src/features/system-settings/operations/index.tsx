@@ -27,6 +27,7 @@ import {
 } from './section-registry.tsx'
 
 const defaultOperationsSettings: OperationsSettings = {
+  DefaultRegisterSubscriptionPlanIDs: [],
   DepartmentOptions: [],
   DefaultCollapseSidebar: false,
   DemoSiteEnabled: false,

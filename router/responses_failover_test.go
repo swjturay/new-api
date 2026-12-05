@@ -488,3 +488,55 @@ func TestResponsesBindingRecoversAfterMissingTable(t *testing.T) {
 	require.NotNil(t, rejection)
 	assert.Equal(t, http.StatusNotFound, rejection.StatusCode)
 }
+
+func TestPassThroughServiceTierWireBody(t *testing.T) {
+	h := newResponsesTestGateway(t, 1)
+	received := make(chan string, 1)
+	h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err) {
+			return
+		}
+		received <- string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, answerObject, "resp_tier")
+	})
+	channel := model.Channel{Id: h.ids[0]}
+	channel.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true})
+	for _, allow := range []bool{false, true} {
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AllowServiceTier: allow})
+		require.NoError(t, model.DB.Model(&channel).Updates(map[string]any{"type": constant.ChannelTypeOpenAI, "settings": channel.OtherSettings, "setting": channel.Setting}).Error)
+		model.InitChannelCache()
+		for _, path := range []string{"/v1/responses", "/v1/responses/compact"} {
+			const rest = `"model": "gpt-4o","input":"hi","extension":{"service_tier":"keep","amount":1.00}`
+			for _, tier := range []string{`"service_tier":"priority",`, `"service_tier":null,"service_tier":"priority",`, ""} {
+				raw := "{" + tier + rest + "}"
+				w := h.request(path, raw, relayTestToken)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				want := "{" + rest + "}"
+				if allow {
+					want = raw
+				}
+				require.Len(t, received, 1)
+				assert.Equal(t, want, <-received, "%s allow=%v", path, allow)
+			}
+		}
+	}
+}
+
+func TestAlphaSearchStripsServiceTier(t *testing.T) {
+	h := newResponsesTestGateway(t, 1)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", h.ids[0]).Update("type", constant.ChannelTypeNewAPI).Error)
+	model.InitChannelCache()
+	var wire []byte
+	h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		wire, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[]}`)
+	})
+	w := h.request("/v1/alpha/search", `{"model":"gpt-4o","query":"weather","service_tier":"priority"}`, relayTestToken)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"model":"gpt-4o","query":"weather"}`, string(wire))
+}

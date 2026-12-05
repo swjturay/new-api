@@ -324,7 +324,7 @@ type UserSubscription struct {
 	EndTime   int64  `json:"end_time" gorm:"bigint;index;index:idx_user_sub_active,priority:3"`
 	Status    string `json:"status" gorm:"type:varchar(32);index;index:idx_user_sub_active,priority:2"` // active/expired/cancelled
 
-	Source string `json:"source" gorm:"type:varchar(32);default:'order'"` // order/admin
+	Source string `json:"source" gorm:"type:varchar(32);default:'order'"` // order, admin, register, or balance
 
 	LastResetTime int64 `json:"last_reset_time" gorm:"type:bigint;default:0"`
 	NextResetTime int64 `json:"next_reset_time" gorm:"type:bigint;default:0;index"`
@@ -493,7 +493,7 @@ func getUserGroupByIdTx(tx *gorm.DB, userId int) (string, error) {
 		tx = DB
 	}
 	var group string
-	if err := lockForUpdate(tx).Model(&User{}).Where("id = ?", userId).Select(commonGroupCol).Find(&group).Error; err != nil {
+	if err := lockForUpdate(tx).Model(&User{}).Where("id = ?", userId).Pluck("group", &group).Error; err != nil {
 		return "", err
 	}
 	return group, nil
@@ -543,6 +543,25 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 	return target, nil
 }
 
+// RegistrationPlans loads the currently eligible defaults under the same locks
+// used to grant them. Recheck group upgrades in case a saved plan was edited.
+func RegistrationPlans(tx *gorm.DB, ids []int) ([]SubscriptionPlan, error) {
+	var plans []SubscriptionPlan
+	if err := lockForUpdate(tx).Where("id IN ? AND enabled = ?", ids, true).Order("id").Find(&plans).Error; err != nil {
+		return nil, err
+	}
+	upgrades := 0
+	for _, plan := range plans {
+		if strings.TrimSpace(plan.UpgradeGroup) != "" {
+			upgrades++
+		}
+	}
+	if upgrades > 1 {
+		return nil, common.NewMessage("Only one default subscription plan can change the user group")
+	}
+	return plans, nil
+}
+
 func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *SubscriptionPlan, source string) (*UserSubscription, error) {
 	if tx == nil {
 		return nil, errors.New("tx is nil")
@@ -564,7 +583,10 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 			return nil, common.NewMessage("Purchase limit for this plan has been reached")
 		}
 	}
-	nowUnix := GetDBTimestamp()
+	nowUnix, err := dbTimestamp(tx)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Unix(nowUnix, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
@@ -655,7 +677,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if order.Status != common.TopUpStatusPending {
 			return ErrSubscriptionOrderStatusInvalid
 		}
-		plan, err := GetSubscriptionPlanById(order.PlanId)
+		plan, err := getSubscriptionPlanByIdTx(tx, order.PlanId)
 		if err != nil {
 			return err
 		}
@@ -777,18 +799,18 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 	if userId <= 0 || planId <= 0 {
 		return nil, errors.New("invalid userId or planId")
 	}
-	plan, err := GetSubscriptionPlanById(planId)
-	if err != nil {
-		return nil, err
-	}
+	var plan SubscriptionPlan
 	groupChanged := false
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		// 与 CompleteSubscriptionOrder 一致：先锁用户行，再做购买次数检查。
 		var userRow User
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", userId).First(&userRow).Error; err != nil {
 			return err
 		}
-		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, plan, "admin")
+		if err := lockForUpdate(tx).First(&plan, planId).Error; err != nil {
+			return err
+		}
+		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, &plan, "admin")
 		if err == nil {
 			groupChanged = subscription.PrevUserGroup != ""
 		}
@@ -798,7 +820,7 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 		return nil, err
 	}
 	if groupChanged {
-		refreshSubscriptionUserGroupCache(userId, common.LogText("admin subscription creation"))
+		refreshSubscriptionUserGroupCache(userId, common.LogText("subscription creation"))
 		return common.NewMessage("User group will be upgraded to {{group}}", map[string]any{"group": plan.UpgradeGroup}), nil
 	}
 	return nil, nil
@@ -1430,6 +1452,9 @@ func activeSubscriptionPool(tx *gorm.DB, userID int, now int64, reset bool, reso
 }
 
 func HasActiveUserSubscriptionForModel(userID int, names ...string) (bool, error) {
+	if userID <= 0 {
+		return false, errors.New("invalid userId")
+	}
 	pool, err := activeSubscriptionPool(DB, userID, GetDBTimestamp(), false, func() (int, error) {
 		return ResolveFirstModelVendorID(names...)
 	})
