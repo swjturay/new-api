@@ -41,6 +41,12 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // Casbin-guarded routes declare themselves through
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
+	// Insights uses dashboard sessions for organization-wide analytics.
+	"GET /api/insights/bootstrap":            accessTokenSessionRule,
+	"GET /api/insights/departments/overview": accessTokenSessionRule,
+	"GET /api/insights/departments/details":  accessTokenSessionRule,
+	"POST /api/insights/admin/rollup":        accessTokenSessionRule,
+
 	// router/api-router.go: top level
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":                accessTokenScopeRule("log:read"),

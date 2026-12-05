@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   Activity,
+  BarChart3,
   Box,
   ClipboardList,
   CreditCard,
@@ -41,7 +42,9 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { selectCanViewInsights } from '@/features/insights/access'
 import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * Root navigation groups for the application sidebar.
@@ -51,6 +54,7 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const canViewInsights = useAuthStore(selectCanViewInsights)
 
   return {
     navGroups: [
@@ -84,6 +88,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/dashboard/models',
             icon: LayoutDashboard,
           },
+          ...(canViewInsights
+            ? [
+                {
+                  title: t('AI Infrastructure Insights'),
+                  url: '/insights/departments',
+                  icon: BarChart3,
+                },
+              ]
+            : []),
           {
             title: t('API Keys'),
             url: '/keys',

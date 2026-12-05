@@ -59,6 +59,8 @@ interface MultiSelectProps {
   selected: string[]
   onChange: (values: string[]) => void
   placeholder?: string
+  inputLabel?: string
+  searchLabels?: boolean
   className?: string
   allowCreate?: boolean
   /**
@@ -295,6 +297,17 @@ export function MultiSelect(props: MultiSelectProps) {
     <Combobox
       multiple
       items={items}
+      filter={
+        props.searchLabels
+          ? (value: string, query) => {
+              const term = query.trim().toLowerCase()
+              return (
+                value.toLowerCase().includes(term) ||
+                Boolean(labelMap.get(value)?.toLowerCase().includes(term))
+              )
+            }
+          : undefined
+      }
       value={props.selected}
       onValueChange={handleValueChange}
       inputValue={inputValue}
@@ -412,7 +425,7 @@ export function MultiSelect(props: MultiSelectProps) {
           }
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          aria-label={placeholder}
+          aria-label={props.inputLabel ?? placeholder}
         />
       </ComboboxChips>
 

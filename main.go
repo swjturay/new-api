@@ -141,6 +141,7 @@ func main() {
 	service.StartNodeSync()
 	if common.IsMasterNode {
 		go service.RunZhipuTelemetrySync()
+		go service.RunInsightsRollupSchedule()
 	}
 	if common.IsMasterNode && service.IsCPRTelemetryConfigured() {
 		go service.RunCPRTelemetrySync()

@@ -23,6 +23,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const InsightsRouteTag = "insights"
+
 const (
 	authIdentityContextKey        = "auth_identity"
 	accessTokenLookupContextKey   = "access_token_lookup"
@@ -54,12 +56,34 @@ func authHelper(c *gin.Context, minRole int) {
 		defer finishAccessTokenAudit(c)
 	}
 	user, identity, useAccessToken, err := authenticateDashboardRequest(c)
+	insights := c.GetString(RouteTagKey) == InsightsRouteTag
 	if err != nil {
+		// A validly signed dashboard token can identify a user whose
+		// permission change also revoked the session. Report the current
+		// permission denial while still requiring a valid session for access.
+		if insights && errors.Is(err, service.ErrLoginSessionRevoked) && identity.UserID > 0 {
+			if live, lookupErr := loadInsightsUser(c, identity.UserID); lookupErr == nil &&
+				!canReadInsights(live) {
+				denyInsights(c)
+				return
+			}
+		}
 		writeDashboardAuthError(c, err)
 		return
 	}
+	if insights && minRole >= common.RoleAdminUser {
+		live, err := loadInsightsUser(c, user.Id)
+		if err != nil || live.Status != common.UserStatusEnabled || live.Role < minRole {
+			denyInsights(c)
+			return
+		}
+	}
 	if user.Status != common.UserStatusEnabled {
-		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
+		status := http.StatusUnauthorized
+		if insights {
+			status = http.StatusForbidden
+		}
+		abortWithWebMessage(c, status, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
 		return
 	}
 	if user.Role < minRole {
@@ -129,13 +153,32 @@ func TryUserAuth() func(c *gin.Context) {
 	}
 }
 
+func loadInsightsUser(c *gin.Context, id int) (model.User, error) {
+	var user model.User
+	err := model.DB.WithContext(c.Request.Context()).Select("id", "role", "status", "insights_access").Where("id = ?", id).Take(&user).Error
+	return user, err
+}
+
+func canReadInsights(user model.User) bool {
+	return user.Status == common.UserStatusEnabled && (user.Role >= common.RoleAdminUser || user.InsightsAccess)
+}
+
+func denyInsights(c *gin.Context) {
+	abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+}
+
 func InsightsReadAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		user, err := model.GetUserCache(c.GetInt("id"))
-		if err != nil || user.Status != common.UserStatusEnabled || (user.Role < common.RoleAdminUser && !user.InsightsAccess) {
-			abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+		user, err := loadInsightsUser(c, c.GetInt("id"))
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			abortWithWebMessage(c, http.StatusServiceUnavailable, "AUTH_INTERNAL_ERROR", common.NewMessage("Internal Server Error!"))
 			return
 		}
+		if err != nil || !canReadInsights(user) {
+			denyInsights(c)
+			return
+		}
+		c.Set("role", user.Role)
 		c.Next()
 	}
 }
@@ -205,7 +248,7 @@ func GetStepUpIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 func authenticateDashboardRequest(c *gin.Context) (*model.UserBase, service.AuthIdentity, bool, error) {
 	user, identity, credentialKind, err := classifyDashboardCredential(c)
 	if err != nil {
-		return nil, service.AuthIdentity{}, credentialKind == dashboardCredentialPAT, err
+		return nil, identity, credentialKind == dashboardCredentialPAT, err
 	}
 	if credentialKind == dashboardCredentialUnmatched {
 		return nil, service.AuthIdentity{}, false, service.ErrAuthTokenInvalid
@@ -225,7 +268,7 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 		}
 		_, user, err := service.ValidateLoginSession(identity)
 		if err != nil {
-			return nil, service.AuthIdentity{}, dashboardCredentialInternal, err
+			return nil, identity, dashboardCredentialInternal, err
 		}
 		return user, identity, dashboardCredentialInternal, nil
 	}

@@ -89,6 +89,7 @@ export interface PendingLoginVerification {
 interface AuthState {
   auth: {
     user: AuthUser | null
+    insightsDenied: boolean
     accessToken: string | null
     accessExpiresAt: number | null
     session: LoginSession | null
@@ -96,6 +97,7 @@ interface AuthState {
     bootstrapState: AuthBootstrapState
     setBundle: (bundle: AuthBundle) => void
     setUser: (user: AuthUser | null) => void
+    denyInsights: () => void
     setPendingLoginVerification: (
       pending: PendingLoginVerification | null
     ) => void
@@ -107,6 +109,7 @@ interface AuthState {
 export const useAuthStore = create<AuthState>()((set) => ({
   auth: {
     user: null,
+    insightsDenied: false,
     accessToken: null,
     accessExpiresAt: null,
     session: null,
@@ -118,6 +121,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
         auth: {
           ...state.auth,
           user: bundle.user,
+          insightsDenied:
+            state.auth.user?.id === bundle.user.id &&
+            state.auth.session?.sid === bundle.session.sid &&
+            state.auth.insightsDenied,
           accessToken: bundle.access_token,
           accessExpiresAt: bundle.access_expires_at,
           session: bundle.session,
@@ -131,11 +138,17 @@ export const useAuthStore = create<AuthState>()((set) => ({
         auth: {
           ...state.auth,
           user,
+          insightsDenied:
+            state.auth.user?.id === user?.id && state.auth.insightsDenied,
           pendingLoginVerification:
             state.auth.user?.id === user?.id
               ? state.auth.pendingLoginVerification
               : null,
         },
+      })),
+    denyInsights: () =>
+      set((state) => ({
+        auth: { ...state.auth, insightsDenied: true },
       })),
     setPendingLoginVerification: (pendingLoginVerification) =>
       set((state) => ({
@@ -153,6 +166,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
         auth: {
           ...state.auth,
           user: null,
+          insightsDenied: false,
           accessToken: null,
           accessExpiresAt: null,
           session: null,

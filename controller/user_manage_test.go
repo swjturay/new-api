@@ -736,10 +736,17 @@ func TestInsightsRevocationWithCachedUser(t *testing.T) {
 	read := func() int {
 		return adminUserRequest("GET", "/", "", "", service.AuthIdentity{UserID: user.Id}, common.RoleCommonUser, nil, middleware.InsightsReadAuth()).Code
 	}
+	cached, err := model.GetUserCache(user.Id)
+	require.NoError(t, err)
+	require.True(t, cached.InsightsAccess)
 	require.Equal(t, http.StatusOK, read())
 	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, user.Id))}, service.VerificationMethodPassword)
 	body := fmt.Sprintf(`{"id":%d,"username":"managed-user","group":"default","insights_access":false}`, user.Id)
 	response := adminUserRequest("PUT", "/api/user/", body, proof, identity, common.RoleAdminUser, nil, UpdateUser)
 	require.Contains(t, response.Body.String(), `"success":true`)
+	refreshed, err := model.GetUserCache(user.Id)
+	require.NoError(t, err)
+	assert.False(t, refreshed.InsightsAccess)
+	assert.Greater(t, refreshed.AuthVersion, cached.AuthVersion)
 	assert.Equal(t, http.StatusForbidden, read())
 }
