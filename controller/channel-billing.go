@@ -715,9 +715,34 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	channel, err := model.CacheGetChannel(id)
+	// CPR sync can update OtherInfo between channel cache reloads.
+	channel, err := model.GetChannelById(id, true)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if channel.ChannelInfo.IsMultiKey && channel.Type != constant.ChannelTypeTaskPlugin {
+		common.ApiErrorT(c, "Multi-key channels do not support balance queries")
+		return
+	}
+	if service.IsCPRChannelCandidate(channel) {
+		_, err := service.SyncCPRTelemetry(c.Request.Context(), channel.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		updated, err := model.GetChannelById(id, false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success":        true,
+			"message":        "",
+			"balance":        updated.Balance,
+			"balance_detail": updated.GetBalanceDetail(),
+			"cpr_telemetry":  updated.GetCPRTelemetry(),
+		})
 		return
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
@@ -743,10 +768,6 @@ func UpdateChannelBalance(c *gin.Context) {
 			"balance":        balance,
 			"balance_detail": detail,
 		})
-		return
-	}
-	if channel.ChannelInfo.IsMultiKey {
-		common.ApiErrorT(c, "Multi-key channels do not support balance queries")
 		return
 	}
 	result, err := updateChannelBalance(channel)
@@ -777,6 +798,13 @@ type channelBalanceSummary struct {
 // has queried. Once ctx ends, as when the run loses its task lease, it starts
 // no more queries and returns ctx's error.
 func updateAllChannelsBalance(ctx context.Context, report func(processed, total int)) (channelBalanceSummary, error) {
+	var cprErr error
+	if service.IsCPRTelemetryConfigured() {
+		_, cprErr = service.SyncCPRTelemetry(ctx, 0)
+	}
+	if err := ctx.Err(); err != nil {
+		return channelBalanceSummary{}, err
+	}
 	channels, err := model.GetAllChannels(0, 0, true, false)
 	if err != nil {
 		return channelBalanceSummary{}, err
@@ -821,7 +849,10 @@ func updateAllChannelsBalance(ctx context.Context, report func(processed, total 
 		summary.Queried++
 		report(summary.Queried, len(enabled))
 	}
-	return summary, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return summary, err
+	}
+	return summary, cprErr
 }
 
 // UpdateAllChannelsBalance queues an update of all balances as a system task

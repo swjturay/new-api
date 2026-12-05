@@ -284,6 +284,7 @@ export interface ChannelBalanceResponse {
   message?: string
   balance?: number
   balance_detail?: ChannelBalanceDetail | null
+  cpr_telemetry?: ChannelCPRTelemetry | null
   currency?: string
   raw_response?: string
 }

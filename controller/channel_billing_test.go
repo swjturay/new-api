@@ -1,14 +1,19 @@
 package controller
 
 import (
+	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -180,4 +185,108 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 			assert.InDelta(t, tc.want, channel.Balance, 1e-9)
 		})
 	}
+}
+
+func TestAdvancedCustomCPRBalanceRefresh(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	previousLogDB, previousCache, previousTransport := model.LOG_DB, common.MemoryCacheEnabled, http.DefaultTransport
+	t.Cleanup(func() {
+		model.LOG_DB, common.MemoryCacheEnabled, http.DefaultTransport = previousLogDB, previousCache, previousTransport
+	})
+	model.LOG_DB, common.MemoryCacheEnabled = model.DB, false
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	t.Cleanup(service.ConfigureCPRTelemetry)
+	t.Setenv("CPR_ADMIN_BASE_URL", "https://cpr.test")
+	t.Setenv("CPR_ADMIN_API_KEY", "fixture-admin")
+	t.Setenv("CPR_SYNC_AUTO_LINKAGE", "false")
+	service.ConfigureCPRTelemetry()
+
+	used, syncs := 34, 0
+	const matchedKeys = `[{"prefix":"fixture-key","groups":[{"id":"grp"}]}]`
+	keys := matchedKeys
+	failAccounts := false
+	http.DefaultTransport = emailHTTPTransport(func(r *http.Request) (*http.Response, error) {
+		var items string
+		switch r.URL.Path {
+		case "/api/admin/client-keys":
+			syncs++
+			items = keys
+		case "/api/admin/accounts":
+			if failAccounts {
+				return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+			}
+			items = fmt.Sprintf(`[{"id":"acct","enabled":true,"status":"normal","groups":[{"id":"grp"}],"quota":{"windows":[{"role":"primary","accountWide":true,"windowSeconds":604800,"usedPercent":%d}]}}]`, used)
+		case "/api/admin/proxies":
+			items = "[]"
+		default:
+			return nil, fmt.Errorf("unexpected balance request to %s", r.URL.Path)
+		}
+		body := `{"code":200,"data":{"items":` + items + `}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	baseURL, autoBan := "https://CPR.test/v1", 1
+	channel := model.Channel{Type: constant.ChannelTypeAdvancedCustom, BaseURL: &baseURL, Key: "fixture-key-1",
+		AutoBan: &autoBan, Status: common.ChannelStatusEnabled,
+		OtherSettings: `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/responses","upstream_path":"/v1/responses"}]}}`}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	engine := gin.New()
+	engine.GET("/api/channel/update_balance/:id", UpdateChannelBalance)
+	refresh := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/channel/update_balance/%d", channel.Id), nil))
+		return rec
+	}
+
+	t.Run("badge", func(t *testing.T) {
+		rec := refresh()
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct {
+			Success   bool
+			Balance   *float64
+			Telemetry model.ChannelCPRTelemetry  `json:"cpr_telemetry"`
+			Detail    model.ChannelBalanceDetail `json:"balance_detail"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+		require.True(t, response.Success, rec.Body.String())
+		require.NotNil(t, response.Balance)
+		assert.Zero(t, *response.Balance)
+		assert.Equal(t, "acct", response.Telemetry.AccountID)
+		require.Len(t, response.Detail.Windows, 1)
+		assert.Equal(t, "Weekly quota", response.Detail.Windows[0].Name["en"])
+		assert.Equal(t, 34., response.Detail.Windows[0].Used)
+		assert.Empty(t, response.Detail.Error)
+
+		failAccounts = true
+		rec = refresh()
+		failAccounts = false
+		assert.Contains(t, rec.Body.String(), "CPR accounts returned HTTP 502")
+		keys = "[]"
+		defer func() { keys = matchedKeys }()
+		rec = refresh()
+		assert.Contains(t, rec.Body.String(), service.ErrCPRUnmatched.Error())
+		stored, err := model.GetChannelById(channel.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, &response.Detail, stored.GetBalanceDetail())
+	})
+	t.Run("bulk", func(t *testing.T) {
+		// The batch sync discovers this channel by key alone.
+		keyOnly := model.Channel{Type: channel.Type, Key: "fixture-key-2", Status: common.ChannelStatusEnabled,
+			AutoBan: &autoBan, OtherSettings: channel.OtherSettings}
+		require.NoError(t, model.DB.Create(&keyOnly).Error)
+		used, syncs = 48, 0
+		_, err := updateAllChannelsBalance(t.Context(), func(int, int) {})
+		require.NoError(t, err)
+		assert.Equal(t, 1, syncs)
+		for _, id := range []int{channel.Id, keyOnly.Id} {
+			stored, err := model.GetChannelById(id, false)
+			require.NoError(t, err)
+			assert.Zero(t, stored.Balance)
+			assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+			detail := stored.GetBalanceDetail()
+			require.NotNil(t, detail)
+			assert.Empty(t, detail.Error)
+			require.Len(t, detail.Windows, 1)
+			assert.Equal(t, 48., detail.Windows[0].Used)
+		}
+	})
 }

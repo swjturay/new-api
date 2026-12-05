@@ -396,3 +396,38 @@ it.each(['partial bulk', 'rejected bulk', 'rejected single'] as const)(
     expect(success).not.toHaveBeenCalled()
   }
 )
+
+it.each(['channel', 'response'] as const)(
+  'clicking the balance badge refetches the list and CPR status when the %s has telemetry',
+  async (source) => {
+    localStorage.setItem('channels:view-mode', 'table')
+    const telemetry = { status: 'normal' }
+    const get = await renderChannelsPage(async () => {}, [
+      {
+        ...channel('prod'),
+        balance_detail: { windows: [{ name: 'Weekly', used: 43, limit: 100 }] },
+        cpr_telemetry: source === 'channel' ? telemetry : undefined,
+      },
+    ])
+    get.mockResolvedValueOnce({
+      data: {
+        success: true,
+        balance: 0,
+        cpr_telemetry: source === 'response' ? telemetry : undefined,
+      },
+    })
+
+    const row = within(screen.getByRole('row', { name: /prod/ }))
+    await userEvent.setup().click(row.getByText('43% used'))
+
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/update_balance/3',
+      expect.anything()
+    )
+    await waitFor(() => {
+      for (const path of ['/api/channel/search', '/api/channel/cpr/status']) {
+        expect(get.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
+      }
+    })
+  }
+)

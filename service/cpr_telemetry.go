@@ -69,6 +69,23 @@ func ConfigureCPRTelemetry() {
 }
 func IsCPRTelemetryConfigured() bool { return cpr.status.Configured }
 
+// IsCPRChannelCandidate reports whether a balance refresh should query CPR.
+func IsCPRChannelCandidate(ch *model.Channel) bool {
+	if !IsCPRTelemetryConfigured() || ch == nil || ch.ChannelInfo.IsMultiKey {
+		return false
+	}
+	if ch.GetCPRTelemetry() != nil {
+		return true
+	}
+	base, err := url.Parse(cpr.base)
+	return err == nil && hasCPRHost(ch, base.Host)
+}
+
+func hasCPRHost(ch *model.Channel, host string) bool {
+	u, err := url.Parse(ch.GetBaseURL())
+	return err == nil && host != "" && strings.EqualFold(u.Host, host)
+}
+
 func GetCPRStatus() CPRStatus {
 	cpr.mu.RLock()
 	defer cpr.mu.RUnlock()
@@ -230,8 +247,7 @@ func (a *cprAccount) telemetry(proxy string, now int64, redact *strings.Replacer
 
 // A matching host identifies a candidate, but cannot identify a tenant's account.
 func matchCPRChannel(ch *model.Channel, host string, keys []cprKey, groups map[string][]*cprAccount) (*cprAccount, bool) {
-	u, _ := url.Parse(ch.GetBaseURL())
-	candidate := u != nil && host != "" && strings.EqualFold(u.Host, host)
+	candidate := hasCPRHost(ch, host)
 	if ch.BaseURL != nil && *ch.BaseURL != "" && !candidate {
 		return nil, false
 	}
@@ -339,8 +355,7 @@ func (s *cprSync) sync(ctx context.Context, channelID int, requireCPRHost bool) 
 	}
 	if requireCPRHost {
 		ch := &channels[0]
-		origin, err := url.Parse(ch.GetBaseURL())
-		if err != nil || origin.Host == "" || !strings.EqualFold(origin.Host, base.Host) || ch.ChannelInfo.IsMultiKey {
+		if !hasCPRHost(ch, base.Host) || ch.ChannelInfo.IsMultiKey {
 			return result, ErrCPRUnmatched
 		}
 	}

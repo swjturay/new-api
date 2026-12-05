@@ -519,6 +519,11 @@ export function BalanceCell({ channel }: { channel: Channel }) {
         void queryClient.invalidateQueries({
           queryKey: channelsQueryKeys.lists(),
         })
+        if (channel.cpr_telemetry || response.cpr_telemetry) {
+          void queryClient.invalidateQueries({
+            queryKey: channelsQueryKeys.cprStatus(),
+          })
+        }
       } else if (response.success && response.raw_response !== undefined) {
         setCurrentRow(channel)
         setRawBalanceResponse(response.raw_response)
