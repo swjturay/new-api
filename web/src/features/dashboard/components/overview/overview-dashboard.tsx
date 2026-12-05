@@ -49,6 +49,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
+import { QuickSetupDialog } from '@/features/keys/components/dialogs/quick-setup-dialog'
+import { API_KEY_STATUS } from '@/features/keys/constants'
 import type { ApiKey } from '@/features/keys/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { getUserModels } from '@/lib/api'
@@ -160,8 +162,21 @@ function normalizeEndpoint(sourceUrl?: string): string {
   return `${withoutTrailingSlash}/v1/chat/completions`
 }
 
-function getPreferredKey(keys: ApiKey[]): ApiKey | null {
-  return keys.find((item) => item.status === 1) ?? keys[0] ?? null
+async function getPreferredKey(): Promise<ApiKey | null> {
+  const size = 10
+  const first = requireServerSuccess(await getApiKeys({ p: 1, size })).data
+  const items = first?.items ?? []
+  const active = items.find((item) => item.status === API_KEY_STATUS.ENABLED)
+  if (active || !first?.total) return active ?? items[0] ?? null
+
+  for (let p = 2; (p - 1) * size < first.total; p += 1) {
+    const result = requireServerSuccess(await getApiKeys({ p, size }))
+    const key = result.data?.items.find(
+      (item) => item.status === API_KEY_STATUS.ENABLED
+    )
+    if (key) return key
+  }
+  return items[0] ?? null
 }
 
 function formatDisplayKey(key?: string): string {
@@ -475,6 +490,7 @@ export function OverviewDashboard() {
   const [manualSetupGuideExpanded, setManualSetupGuideExpanded] = useState<
     boolean | null
   >(() => getSavedSetupGuideExpanded())
+  const [quickSetupOpen, setQuickSetupOpen] = useState(false)
 
   const requestCount = Number(user?.request_count ?? 0)
   const remainQuota = Number(user?.quota ?? 0)
@@ -482,11 +498,8 @@ export function OverviewDashboard() {
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'api-keys'],
-    queryFn: async () => {
-      const result = requireServerSuccess(await getApiKeys({ p: 1, size: 10 }))
-      return result.success ? (result.data?.items ?? []) : []
-    },
+    queryKey: ['dashboard', 'overview', 'api-keys', user?.id],
+    queryFn: getPreferredKey,
     staleTime: 60 * 1000,
   })
 
@@ -499,10 +512,9 @@ export function OverviewDashboard() {
     staleTime: 5 * 60 * 1000,
   })
 
-  const preferredKey = useMemo(
-    () => getPreferredKey(apiKeysQuery.data ?? []),
-    [apiKeysQuery.data]
-  )
+  const preferredKey = apiKeysQuery.data ?? null
+  const activeKey =
+    preferredKey?.status === API_KEY_STATUS.ENABLED ? preferredKey : null
 
   const startSteps = useMemo<StartStep[]>(
     () => [
@@ -684,7 +696,20 @@ export function OverviewDashboard() {
                               <ChevronUp data-icon='inline-start' />
                               {t('Hide setup guide')}
                             </Button>
-                            <Button size='sm' render={<Link to='/keys' />}>
+                            {activeKey ? (
+                              <Button
+                                size='sm'
+                                onClick={() => setQuickSetupOpen(true)}
+                              >
+                                <TerminalSquare data-icon='inline-start' />
+                                {t('One-Click Agent Setup')}
+                              </Button>
+                            ) : null}
+                            <Button
+                              size='sm'
+                              variant={activeKey ? 'outline' : 'default'}
+                              render={<Link to='/keys' />}
+                            >
                               <KeyRound data-icon='inline-start' />
                               {t('Create API Key')}
                             </Button>
@@ -785,6 +810,13 @@ export function OverviewDashboard() {
                 </div>
               </CardStaggerItem>
             </CardStaggerContainer>
+          )}
+          {activeKey && (
+            <QuickSetupDialog
+              open={quickSetupOpen}
+              onOpenChange={setQuickSetupOpen}
+              token={activeKey}
+            />
           )}
 
           <SummaryCards />

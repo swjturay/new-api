@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/gin-contrib/gzip"
+	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,7 +22,10 @@ type WebAssets struct {
 }
 
 func webFallback(assets WebAssets, pluginDispatcher gin.HandlerFunc) gin.HandlersChain {
-	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
+	return frontendFallback(common.EmbedFolder(assets.BuildFS, "web/dist"), assets.IndexPage, pluginDispatcher)
+}
+
+func frontendFallback(frontendFS static.ServeFileSystem, indexPage []byte, pluginDispatcher gin.HandlerFunc) gin.HandlersChain {
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
 	return gin.HandlersChain{
@@ -38,12 +42,13 @@ func webFallback(assets WebAssets, pluginDispatcher gin.HandlerFunc) gin.Handler
 		middleware.Cache(),
 		middleware.ServeFrontendFiles(frontendFS),
 		func(c *gin.Context) {
-			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
+			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") ||
+				strings.HasPrefix(c.Request.RequestURI, "/assets") || strings.HasPrefix(c.Request.URL.Path, "/scripts/") {
 				controller.RelayNotFound(c)
 				return
 			}
 			c.Header("Cache-Control", "no-cache")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
+			c.Data(http.StatusOK, "text/html; charset=utf-8", indexPage)
 		},
 	}
 }

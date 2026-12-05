@@ -27,6 +27,7 @@ import {
   Copy,
   Link,
   Loader2,
+  TerminalSquare,
 } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -88,6 +89,7 @@ export function DataTableRowActions<TData>({
     setResolvedKey,
     resolveRealKey,
     loadingKeys,
+    openQuickSetup,
   } = useApiKeys()
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
   const { chatPresets, serverAddress } = useChatPresets()
@@ -220,6 +222,12 @@ export function DataTableRowActions<TData>({
         contentClassName='w-[200px]'
         modal={false}
       >
+        <DropdownMenuItem onClick={() => openQuickSetup(apiKey)}>
+          {t('Quick Setup')}
+          <DropdownMenuShortcut>
+            <TerminalSquare aria-hidden='true' />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
         <DropdownMenuItem
           disabled={isRealKeyLoading}
           onClick={async () => {

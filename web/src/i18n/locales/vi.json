@@ -7869,6 +7869,25 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Agent": "Tác nhân",
+    "Anthropic CLI": "CLI của Anthropic",
+    "CLI / App / IDE plugins": "CLI, ứng dụng và phần mở rộng IDE",
+    "Claude Code": "Claude Code",
+    "Copy Command": "Sao chép lệnh",
+    "Copy the command and run it in your terminal.": "Sao chép lệnh và chạy trong cửa sổ dòng lệnh.",
+    "Could not load the API key.": "Không tải được khóa API.",
+    "Existing configuration is backed up to .aigw-backup-*.": "Cấu hình hiện tại được tự động sao lưu vào tệp có hậu tố .aigw-backup-*.",
+    "Leave empty to discover models automatically.": "Để trống để tự động tìm các mô hình khả dụng.",
+    "One-Click Agent Setup": "Thiết lập tác nhân bằng một cú nhấp",
+    "OpenCode": "OpenCode",
+    "Operating system": "Hệ điều hành",
+    "Optional model selection": "Chọn mô hình (tùy chọn)",
+    "Preview with --dry-run. To roll back, use --list-backups and --restore.": "Dùng --dry-run để xem trước. Để khôi phục, liệt kê bản sao lưu bằng --list-backups rồi dùng --restore.",
+    "Quick Setup": "Thiết lập nhanh",
+    "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "Quá trình thiết lập kiểm tra kết nối API thực tế (--verify) và chạy codex doctor cho Codex.",
+    "Terminal command": "Lệnh terminal",
+    "Windows PowerShell": "Windows PowerShell",
+    "macOS / Linux": "macOS / Linux"
   }
 }

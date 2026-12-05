@@ -7869,6 +7869,25 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Agent": "Agent",
+    "Anthropic CLI": "Anthropic CLI",
+    "CLI / App / IDE plugins": "CLI / App / IDE plugins",
+    "Claude Code": "Claude Code",
+    "Copy Command": "Copy Command",
+    "Copy the command and run it in your terminal.": "Copy the command and run it in your terminal.",
+    "Could not load the API key.": "Could not load the API key.",
+    "Existing configuration is backed up to .aigw-backup-*.": "Existing configuration is backed up to .aigw-backup-*.",
+    "Leave empty to discover models automatically.": "Leave empty to discover models automatically.",
+    "One-Click Agent Setup": "One-Click Agent Setup",
+    "OpenCode": "OpenCode",
+    "Operating system": "Operating system",
+    "Optional model selection": "Optional model selection",
+    "Preview with --dry-run. To roll back, use --list-backups and --restore.": "Preview with --dry-run. To roll back, use --list-backups and --restore.",
+    "Quick Setup": "Quick Setup",
+    "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.",
+    "Terminal command": "Terminal command",
+    "Windows PowerShell": "Windows PowerShell",
+    "macOS / Linux": "macOS / Linux"
   }
 }

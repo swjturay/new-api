@@ -7869,6 +7869,25 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Agent": "Агент",
+    "Anthropic CLI": "CLI от Anthropic",
+    "CLI / App / IDE plugins": "CLI, приложение и плагины IDE",
+    "Claude Code": "Claude Code",
+    "Copy Command": "Копировать команду",
+    "Copy the command and run it in your terminal.": "Скопируйте команду и выполните её в терминале.",
+    "Could not load the API key.": "Не удалось загрузить ключ API.",
+    "Existing configuration is backed up to .aigw-backup-*.": "Текущая конфигурация автоматически сохраняется в файлах с суффиксом .aigw-backup-*.",
+    "Leave empty to discover models automatically.": "Оставьте поле пустым для автоматического обнаружения моделей.",
+    "One-Click Agent Setup": "Настроить агента в один клик",
+    "OpenCode": "OpenCode",
+    "Operating system": "Операционная система",
+    "Optional model selection": "Необязательный выбор моделей",
+    "Preview with --dry-run. To roll back, use --list-backups and --restore.": "Проверьте изменения с помощью --dry-run. Для отката выведите список копий через --list-backups и восстановите нужную через --restore.",
+    "Quick Setup": "Быстрая настройка",
+    "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "При настройке проверяется подключение к API (--verify). Для Codex также запускается codex doctor.",
+    "Terminal command": "Команда для терминала",
+    "Windows PowerShell": "Windows PowerShell",
+    "macOS / Linux": "macOS / Linux"
   }
 }

@@ -38,6 +38,7 @@ let client: QueryClient
 let keyLookupError: Error | null
 
 beforeEach(() => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   window.localStorage.clear()
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
   useAuthStore.getState().auth.setUser({
@@ -120,8 +121,8 @@ describe('overview setup guide', () => {
     for (const name of ['API Keys', 'Channels', 'Usage Logs', 'Pricing']) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
     }
-    const panel = document.getElementById(
-      toggle.getAttribute('aria-controls') ?? ''
+    const panel = document.querySelector(
+      `[id="${toggle.getAttribute('aria-controls')}"]`
     )
     expect(panel).toBeInTheDocument()
     expect(panel).not.toBeVisible()
@@ -137,7 +138,7 @@ describe('overview setup guide', () => {
     await user.keyboard('{Enter}')
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(
-      document.getElementById(toggle.getAttribute('aria-controls') ?? '')
+      document.querySelector(`[id="${toggle.getAttribute('aria-controls')}"]`)
     ).toBeVisible()
     expect(
       screen.getByRole('heading', {
@@ -237,5 +238,57 @@ describe('overview setup guide', () => {
     expect(
       screen.queryByRole('button', { name: 'Setup guide' })
     ).not.toBeInTheDocument()
+  })
+
+  it('opens one-click setup for the preferred enabled key on a later page', async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem(storageKey, 'expanded')
+    const get = vi.mocked(api.get)
+    const overviewResponse = get.getMockImplementation()
+    get.mockImplementation(async (url) => {
+      if (url === '/api/token/?p=1&size=10') {
+        return {
+          data: {
+            success: true,
+            data: {
+              total: 11,
+              items: Array.from({ length: 10 }, (_, id) => ({
+                id: id + 1,
+                name: 'Disabled key',
+                key: 'masked',
+                status: 2,
+              })),
+            },
+          },
+        }
+      }
+      if (url === '/api/token/?p=2&size=10') {
+        return {
+          data: {
+            success: true,
+            data: {
+              items: [
+                { id: 11, name: 'Enabled key', key: 'masked', status: 1 },
+              ],
+            },
+          },
+        }
+      }
+      return overviewResponse?.(url)
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'fixture-secret' } },
+    })
+
+    await renderOverview()
+    const setup = await screen.findByRole('button', {
+      name: 'One-Click Agent Setup',
+    })
+    expect(post).not.toHaveBeenCalled()
+    await user.click(setup)
+    expect(
+      await screen.findByRole('dialog', { name: 'One-Click Agent Setup' })
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledWith('/api/token/11/key')
   })
 })

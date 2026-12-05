@@ -7869,6 +7869,25 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Agent": "エージェント",
+    "Anthropic CLI": "Anthropic の CLI",
+    "CLI / App / IDE plugins": "CLI・デスクトップアプリ・IDE プラグイン",
+    "Claude Code": "Claude Code",
+    "Copy Command": "コマンドをコピー",
+    "Copy the command and run it in your terminal.": "コマンドをコピーしてターミナルで実行します。",
+    "Could not load the API key.": "API キーを読み込めませんでした。",
+    "Existing configuration is backed up to .aigw-backup-*.": "既存の設定は .aigw-backup-* の接尾辞付きで自動バックアップされます。",
+    "Leave empty to discover models automatically.": "空欄にすると利用可能なモデルを自動検出します。",
+    "One-Click Agent Setup": "エージェントのワンクリック設定",
+    "OpenCode": "OpenCode",
+    "Operating system": "オペレーティングシステム",
+    "Optional model selection": "モデル選択は任意",
+    "Preview with --dry-run. To roll back, use --list-backups and --restore.": "--dry-run で変更を確認できます。元に戻すには --list-backups でバックアップを一覧表示し、--restore で復元します。",
+    "Quick Setup": "クイック設定",
+    "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "設定時に API の接続を実際に確認し（--verify）、Codex では codex doctor を実行します。",
+    "Terminal command": "ターミナルコマンド",
+    "Windows PowerShell": "Windows PowerShell",
+    "macOS / Linux": "macOS / Linux"
   }
 }

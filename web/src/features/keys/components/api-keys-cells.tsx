@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, Copy, Loader2 } from 'lucide-react'
+import { Check, Copy, Loader2, TerminalSquare } from 'lucide-react'
 import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -48,6 +48,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
     loadingKeys,
     copiedKeyId,
     markKeyCopied,
+    openQuickSetup,
   } = useApiKeys()
   const [popoverOpen, setPopoverOpen] = useState(false)
 
@@ -130,6 +131,22 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
           {copyIcon}
         </TooltipTrigger>
         <TooltipContent>{copyTooltip}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant='ghost'
+              size='icon'
+              className='text-primary size-7 shrink-0'
+              aria-label={t('Quick Setup')}
+              onClick={() => openQuickSetup(apiKey)}
+            />
+          }
+        >
+          <TerminalSquare className='size-3.5' aria-hidden='true' />
+        </TooltipTrigger>
+        <TooltipContent>{t('Quick Setup')}</TooltipContent>
       </Tooltip>
     </div>
   )

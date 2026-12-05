@@ -31,6 +31,7 @@ type ApiKeysContextType = {
   setOpen: (str: ApiKeysDialogType | null) => void
   currentRow: ApiKey | null
   setCurrentRow: React.Dispatch<React.SetStateAction<ApiKey | null>>
+  openQuickSetup: (apiKey: ApiKey) => void
   refreshTrigger: number
   triggerRefresh: () => void
   resolvedKey: string
@@ -72,6 +73,11 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((prev) => prev + 1)
   }, [])
+
+  const openQuickSetup = (apiKey: ApiKey) => {
+    setCurrentRow(apiKey)
+    setOpen('quick-setup')
+  }
 
   const resolveRealKey = useCallback(
     async (id: number): Promise<string | null> => {
@@ -161,6 +167,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         setOpen,
         currentRow,
         setCurrentRow,
+        openQuickSetup,
         refreshTrigger,
         triggerRefresh,
         resolvedKey,

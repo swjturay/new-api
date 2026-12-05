@@ -7869,6 +7869,25 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Agent": "代理程式",
+    "Anthropic CLI": "Anthropic 命令列工具",
+    "CLI / App / IDE plugins": "命令列 / 桌面應用程式 / IDE 外掛",
+    "Claude Code": "Claude Code",
+    "Copy Command": "複製指令",
+    "Copy the command and run it in your terminal.": "複製指令並在終端機中執行。",
+    "Could not load the API key.": "無法載入 API 金鑰。",
+    "Existing configuration is backed up to .aigw-backup-*.": "現有設定會自動備份，備份檔名以 .aigw-backup-* 結尾。",
+    "Leave empty to discover models automatically.": "留空時會自動探索可用模型。",
+    "One-Click Agent Setup": "一鍵設定代理程式",
+    "OpenCode": "OpenCode",
+    "Operating system": "作業系統",
+    "Optional model selection": "可選模型設定",
+    "Preview with --dry-run. To roll back, use --list-backups and --restore.": "用 --dry-run 預覽。復原時，用 --list-backups 查看備份，再用 --restore 還原。",
+    "Quick Setup": "一鍵設定",
+    "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "設定時會檢查 API 連線（--verify），並為 Codex 執行 codex doctor。",
+    "Terminal command": "終端機指令",
+    "Windows PowerShell": "Windows PowerShell",
+    "macOS / Linux": "macOS / Linux"
   }
 }

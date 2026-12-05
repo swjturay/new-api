@@ -1,0 +1,471 @@
+import contextlib
+from email.message import Message
+import errno
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+import urllib.request
+from urllib.response import addinfourl
+
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "web" / "public" / "scripts"
+HELPER = SCRIPT_DIR / "aigw-setup.py"
+API_KEY = "sk-test-never-print-9835"
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+spec = importlib.util.spec_from_file_location("aigw_setup", HELPER)
+setup = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = setup
+with mock.patch.object(sys, "dont_write_bytecode", True):
+    spec.loader.exec_module(setup)
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.codex = self.home / ".codex" / "config.toml"
+        self.auth = self.codex.with_name("auth.json")
+        self.claude = self.home / ".claude" / "settings.json"
+        self.opencode = self.home / ".config" / "opencode" / "opencode.json"
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("AIGW_SETUP_")}
+        self.env.update(
+            AIGW_SETUP_CONFIG_DIR=str(self.home),
+            AIGW_SETUP_ENDPOINT="http://127.0.0.1:1/v1/",
+            AIGW_SETUP_API_KEY=API_KEY,
+            NO_PROXY="127.0.0.1",
+            no_proxy="127.0.0.1",
+        )
+
+    def run_setup(self, *args, agent=None, endpoint=None, credentials=True, code=0, overrides=None):
+        env = self.env.copy()
+        if agent:
+            env["AIGW_SETUP_AGENT"] = agent
+        if endpoint:
+            env["AIGW_SETUP_ENDPOINT"] = endpoint
+        if not credentials:
+            env.pop("AIGW_SETUP_API_KEY")
+            env.pop("AIGW_SETUP_ENDPOINT")
+        if overrides:
+            env.update(overrides)
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", [str(HELPER), *args]):
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                result = setup.main()
+        messages = output.getvalue() + errors.getvalue()
+        self.assertNotIn(API_KEY, messages)
+        self.assertEqual(result, code, messages)
+        return messages
+
+    def config(self, path):
+        data = path.read_bytes()
+        self.assertFalse(data.startswith(b"\xef\xbb\xbf"))
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        return setup.parse_config(path, data)
+
+    @contextlib.contextmanager
+    def models_server(self, status=200, models=(), redirect=None):
+        seen = []
+        payload = json.dumps(
+            {"data": [{"id": model} for model in models]} if status == 200 else {"error": API_KEY}
+        ).encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(status)
+                if redirect:
+                    self.send_header("Location", redirect)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        except PermissionError as exc:
+            if exc.errno not in {errno.EACCES, errno.EPERM}:
+                raise
+            # Exercise urllib's HTTP response handling in socket-restricted sandboxes.
+            def respond(_, request):
+                seen.append((request.selector, request.get_header("Authorization")))
+                headers = Message()
+                if redirect:
+                    headers["Location"] = redirect
+                response = addinfourl(io.BytesIO(payload), headers, request.full_url, status)
+                response.msg = "Mock gateway response"
+                return response
+
+            with mock.patch.object(urllib.request.HTTPHandler, "http_open", respond):
+                yield "http://127.0.0.1:1", seen
+            return
+
+        with server:
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            worker.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}", seen
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_codex_default_sse_and_model_priority(self):
+        self.codex.parent.mkdir()
+        self.codex.write_text(
+            '[model_providers."sub2api"]\nbase_url = "https://old.example"\n'
+            '[model_providers.sub2api.http_headers]\nold = "remove"\n'
+            '[profiles.custom]\nmodel = "保留"\n', encoding="utf-8"
+        )
+        with self.models_server(models=["gpt-5.4", "gpt-6.1-sol", "unrelated"]) as (root, seen):
+            self.run_setup("--yes", "--skip-doctor", "--skip-verify", endpoint=root + "/v1/")
+        self.assertEqual(seen, [("/v1/models", f"Bearer {API_KEY}")])
+        config = self.config(self.codex)
+        self.assertEqual(config["model_provider"], "OpenAI")
+        self.assertEqual(config["model"], "gpt-6.1-sol")
+        self.assertEqual(config["profiles"]["custom"]["model"], "保留")
+        self.assertEqual(config["model_providers"], {"OpenAI": {
+            "name": "OpenAI",
+            "base_url": root + "/v1",
+            "wire_api": "responses",
+            "supports_websockets": False,
+            "supports_standalone_web_search": False,
+            "requires_openai_auth": False,
+            "experimental_bearer_token": API_KEY,
+            "http_headers": {"x-openai-actor-authorization": "local-image-extension"},
+        }})
+        self.assertFalse(self.auth.exists())
+
+    def test_codex_replaces_stale_provider_credentials(self):
+        self.codex.parent.mkdir()
+        original = {
+            "model_providers": {
+                "OpenAI": {
+                    "base_url": "https://old.example",
+                    "env_key": "OLD_KEY",
+                    "bearer_token_env_var": "OLD_BEARER_TOKEN",
+                    "experimental_bearer_token": "old-token",
+                    "http_headers": {"X-Custom-Auth": "old-header"},
+                    "env_http_headers": {"Authorization": "OLD_AUTH"},
+                    "query_params": {"api_key": "old-query-key"},
+                },
+                "other": {"name": "Other"},
+            },
+        }
+        self.codex.write_text("\n".join(setup.toml_sections(original)), encoding="utf-8")
+        self.run_setup("--yes", "--skip-doctor", "--skip-verify")
+        providers = self.config(self.codex)["model_providers"]
+        self.assertEqual(providers["other"], original["model_providers"]["other"])
+        provider = providers["OpenAI"]
+        for key in ("env_key", "bearer_token_env_var", "env_http_headers", "query_params"):
+            self.assertNotIn(key, provider)
+        self.assertEqual(provider["experimental_bearer_token"], API_KEY)
+        self.assertEqual(provider["http_headers"], {"x-openai-actor-authorization": "local-image-extension"})
+
+    def test_codex_model_selection_without_priority_match(self):
+        self.codex.parent.mkdir()
+        cases = (
+            (["custom-codex-model"], "old-model", "custom-codex-model"),
+            (["custom-codex-model", "existing-model"], "existing-model", "existing-model"),
+            (["gpt-image-1", "DALL-E-3", "custom-codex-model", "another-model"], "old-model", "custom-codex-model"),
+            (["gpt-image-1", "DALL-E-3"], "old-model", "gpt-image-1"),
+            ([], "existing-model", "gpt-6.2-sol"),
+        )
+        for models, existing, expected in cases:
+            with self.subTest(models=models, existing=existing):
+                self.codex.write_text(f'model = "{existing}"\n', encoding="utf-8")
+                with self.models_server(models=models) as (root, _):
+                    self.run_setup("--yes", "--skip-doctor", "--skip-verify", endpoint=root)
+                self.assertEqual(self.config(self.codex)["model"], expected)
+
+    def test_codex_websocket_then_legacy(self):
+        self.run_setup("--yes", "--websocket", "--skip-doctor", "--skip-verify")
+        config = self.config(self.codex)
+        self.assertTrue(config["model_providers"]["OpenAI"]["supports_websockets"])
+        self.assertTrue(config["features"]["responses_websockets_v2"])
+        self.assertEqual(config["model"], "gpt-6.2-sol")
+
+        self.run_setup("--yes", "--auth-mode", "legacy", "--skip-doctor", "--skip-verify")
+        config = self.config(self.codex)
+        provider = config["model_providers"]["OpenAI"]
+        self.assertTrue(provider["requires_openai_auth"])
+        self.assertFalse(provider["supports_websockets"])
+        self.assertFalse(config["features"]["responses_websockets_v2"])
+        self.assertNotIn("experimental_bearer_token", provider)
+        self.assertNotIn("http_headers", provider)
+        self.assertEqual(self.config(self.auth), {"OPENAI_API_KEY": API_KEY})
+
+    def test_claude_preserves_settings_and_writes_utf8(self):
+        self.claude.parent.mkdir()
+        self.claude.write_text('{"env":{"CUSTOM":"你好"},"permissions":{"deny":["Read"]}}', encoding="utf-8")
+        self.run_setup("--yes", "--skip-verify", agent="claude", endpoint="https://gateway.example/gateway/v1/")
+        config = self.config(self.claude)
+        self.assertEqual(config["permissions"], {"deny": ["Read"]})
+        self.assertEqual(config["env"], {
+            "CUSTOM": "你好",
+            "ANTHROPIC_BASE_URL": "https://gateway.example/gateway",
+            "ANTHROPIC_AUTH_TOKEN": API_KEY,
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        })
+        self.assertIn("你好".encode("utf-8"), self.claude.read_bytes())
+
+    def test_opencode_discovers_and_migrates_providers(self):
+        with self.models_server(models=["gpt-6.2-sol", "claude-sonnet", "gemini-test", "deepseek-chat",
+                                        "glm-5", "kimi-k2", "MiniMax-M3", "grok-4"]) as (root, seen):
+            self.opencode.parent.mkdir(parents=True)
+            self.opencode.write_text(json.dumps({
+                "model": "shared-ai-openai/gpt-6.2-sol",
+                "provider": {
+                    "shared-ai-openai": {},
+                    "legacy-gemini": {"options": {"baseURL": root + "/v1beta/"}},
+                    "aigw-stale": {},
+                    "other": {"options": {"baseURL": "https://other.example/v1"}},
+                },
+            }), encoding="utf-8")
+            self.run_setup("--yes", "--skip-verify", agent="opencode", endpoint=root)
+        self.assertEqual(seen, [("/v1/models", f"Bearer {API_KEY}")])
+        config = self.config(self.opencode)
+        self.assertEqual(config["$schema"], "https://opencode.ai/config.json")
+        self.assertEqual(config["model"], "aigw-openai/gpt-6.2-sol")
+        expected = {
+            "openai": ("gpt-6.2-sol", "openai"),
+            "anthropic": ("claude-sonnet", "anthropic"),
+            "gemini": ("gemini-test", "google"),
+            "deepseek": ("deepseek-chat", "openai-compatible"),
+            "zhipu": ("glm-5", "openai-compatible"),
+            "kimi": ("kimi-k2", "openai-compatible"),
+            "minimax": ("MiniMax-M3", "openai-compatible"),
+            "grok": ("grok-4", "openai-compatible"),
+        }
+        providers = config["provider"]
+        self.assertEqual(set(providers), {"other", *(f"aigw-{family}" for family in expected)})
+        for family, (model, package) in expected.items():
+            with self.subTest(family=family):
+                provider = providers[f"aigw-{family}"]
+                suffix = "v1beta" if family == "gemini" else "v1"
+                self.assertEqual(provider["npm"], f"@ai-sdk/{package}")
+                self.assertEqual(provider["options"], {"baseURL": f"{root}/{suffix}", "apiKey": API_KEY})
+                self.assertEqual(provider["models"], {model: {"name": model}})
+
+    def test_opencode_manual_models_and_skip_verify(self):
+        value = ' gpt-6-sol, glm-5 "preview"=beta , gpt-6-sol '
+        cases = (
+            (("--models", value), {"AIGW_SETUP_OPENCODE_MODELS": "unused"}),
+            ((f"--models={value}",), {"AIGW_SETUP_OPENCODE_MODELS": "unused"}),
+            ((), {"AIGW_SETUP_OPENCODE_MODELS": value}),
+        )
+        with mock.patch.object(setup, "request_models", side_effect=AssertionError("unexpected discovery")):
+            for flags, overrides in cases:
+                with self.subTest(flags=flags):
+                    self.run_setup("--yes", *flags, "--skip-verify", agent="opencode", overrides=overrides)
+                    providers = self.config(self.opencode)["provider"]
+                    self.assertEqual(set(providers), {"aigw-openai", "aigw-zhipu"})
+                    model = 'glm-5 "preview"=beta'
+                    self.assertEqual(providers["aigw-zhipu"]["models"], {model: {"name": model}})
+
+    @unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
+    def test_powershell_forwards_model_values_through_environment(self):
+        # Mock downloads and interpreter lookup to exercise the launcher offline.
+        runner = self.home / "run-setup.ps1"
+        runner.write_text(
+            "$ErrorActionPreference = 'Stop'\n"
+            "function Get-Command { [pscustomobject]@{Source = $env:AIGW_TEST_PYTHON} }\n"
+            "function Invoke-WebRequest {\n"
+            "  param([switch]$UseBasicParsing, [uri]$Uri, $OutFile, $TimeoutSec, $MaximumRedirection)\n"
+            "  Copy-Item -LiteralPath (Join-Path $env:AIGW_TEST_SCRIPTS $Uri.Segments[-1]) -Destination $OutFile\n"
+            "}\n"
+            "$launcher = Join-Path $env:AIGW_TEST_SCRIPTS 'aigw-setup.ps1'\n"
+            "$models = $env:AIGW_TEST_MODELS\n"
+            "& $launcher opencode --yes --skip-verify --models=gpt-first,glm-second\n"
+            "$config = Get-Content -LiteralPath $env:AIGW_TEST_CONFIG -Raw | ConvertFrom-Json\n"
+            "if ($config.provider.'aigw-zhipu'.models.'glm-second'.name -cne 'glm-second') { exit 1 }\n"
+            "& $launcher opencode --yes --skip-verify --models unused \"--models=$models\"\n"
+            "if ($env:AIGW_SETUP_OPENCODE_MODELS -cne 'existing') { exit 1 }\n",
+            encoding="utf-8",
+        )
+        model = 'gpt-test "preview"=beta'
+        env = dict(self.env, AIGW_TEST_PYTHON=sys.executable, AIGW_TEST_SCRIPTS=str(SCRIPT_DIR),
+                   AIGW_TEST_CONFIG=str(self.opencode), AIGW_TEST_MODELS=model,
+                   AIGW_SETUP_OPENCODE_MODELS="existing")
+        result = subprocess.run(
+            [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner)],
+            env=env, capture_output=True, encoding="utf-8", errors="replace", check=False,
+        )
+        messages = result.stdout + result.stderr
+        self.assertNotIn(API_KEY, messages)
+        self.assertEqual(result.returncode, 0, messages)
+        providers = self.config(self.opencode)["provider"]
+        self.assertEqual(providers["aigw-openai"]["models"], {model: {"name": model}})
+
+    def test_list_agents_and_dry_run(self):
+        output = self.run_setup("--list-agents", credentials=False)
+        self.assertEqual(re.findall(r"^\[aigw\] (\w+)\t", output, re.M), ["codex", "claude", "opencode"])
+        with mock.patch.object(setup, "request_models", side_effect=AssertionError("unexpected verification")):
+            output = self.run_setup("--dry-run", "--verify", agent="claude")
+        self.assertIn("预演", output)
+        self.assertFalse(self.claude.parent.exists())
+
+    def test_backup_list_and_restore(self):
+        self.claude.parent.mkdir()
+        original = b'{"env":{"CUSTOM":"keep"}}\n'
+        self.claude.write_bytes(original)
+        self.run_setup("--yes", "--skip-verify", agent="claude")
+        modified = self.claude.read_bytes()
+        backup, = self.claude.parent.glob("*.aigw-backup-*")
+        self.assertRegex(backup.name, r"^settings\.json\.aigw-backup-\d{8}-\d{6}$")
+        self.assertEqual(backup.read_bytes(), original)
+        self.config(self.claude)
+        if os.name != "nt":
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertIn(str(backup), self.run_setup("--list-backups", credentials=False))
+        self.run_setup("--restore", str(backup), credentials=False)
+        self.assertEqual(self.claude.read_bytes(), original)
+        self.assertEqual(sorted(p.read_bytes() for p in backup.parent.glob("*.aigw-backup-*")),
+                         sorted([original, modified]))
+
+    def test_invalid_existing_configuration_is_untouched(self):
+        self.claude.parent.mkdir()
+        original = ('{"env":"' + API_KEY).encode("utf-8")
+        self.claude.write_bytes(original)
+        self.run_setup("--yes", agent="claude", code=1)
+        self.assertEqual(self.claude.read_bytes(), original)
+        self.assertEqual(list(self.claude.parent.iterdir()), [self.claude])
+
+    def test_doctor_failure_rolls_back_both_existing_and_new_files(self):
+        self.codex.parent.mkdir()
+        for failing_check in ("config.load", "auth.credentials"):
+            with self.subTest(check=failing_check):
+                original = b'model = "original"\n'
+                self.codex.write_bytes(original)
+                checks = {name: {"status": "ok"} for name in ("config.load", "auth.credentials")}
+                checks[failing_check] = {"status": "fail", "summary": API_KEY}
+                doctor = subprocess.CompletedProcess([], 1, json.dumps({"checks": checks}), API_KEY)
+                with mock.patch.object(setup.shutil, "which", return_value="codex"), \
+                        mock.patch.object(setup.subprocess, "run", return_value=doctor) as run:
+                    output = self.run_setup("--yes", "--auth-mode", "legacy", "--skip-verify", code=1)
+                self.assertIn(failing_check, output)
+                self.assertEqual(run.call_args.args[0], ["codex", "doctor", "--json"])
+                self.assertEqual(run.call_args.kwargs["env"]["CODEX_HOME"], str(self.codex.parent))
+                self.assertNotIn("AIGW_SETUP_API_KEY", run.call_args.kwargs["env"])
+                self.assertEqual(self.codex.read_bytes(), original)
+                self.assertFalse(self.auth.exists())
+
+    def test_partial_write_failure_rolls_back(self):
+        self.codex.parent.mkdir()
+        original = b'model = "original"\n'
+        self.codex.write_bytes(original)
+        atomic = setup.write_atomic
+
+        def fail_second_target(path, data):
+            if path == self.auth:
+                raise OSError("Simulated write failure")
+            atomic(path, data)
+
+        with mock.patch.object(setup, "write_atomic", side_effect=fail_second_target):
+            self.run_setup("--yes", "--auth-mode", "legacy", "--skip-doctor", "--skip-verify", code=1)
+        self.assertEqual(self.codex.read_bytes(), original)
+        self.assertFalse(self.auth.exists())
+
+    def test_rollback_preserves_concurrent_updates_to_existing_and_new_files(self):
+        self.codex.parent.mkdir()
+        self.codex.write_bytes(b'model = "original"\n')
+        updated_config = b'model = "updated elsewhere"\n'
+        updated_auth = b'{"OPENAI_API_KEY":"updated elsewhere"}'
+
+        def fail_after_concurrent_updates(_):
+            self.assertEqual(self.config(self.auth), {"OPENAI_API_KEY": API_KEY})
+            self.codex.write_bytes(updated_config)
+            self.auth.write_bytes(updated_auth)
+            raise setup.SetupError("Simulated verification failure")
+
+        adapter = setup.AgentAdapter("Codex", setup.codex_config, fail_after_concurrent_updates)
+        with mock.patch.dict(setup.AGENT_ADAPTERS, codex=adapter):
+            output = self.run_setup("--yes", "--auth-mode", "legacy", "--skip-verify", code=1)
+        self.assertEqual(output.count("跳过回滚"), 2)
+        self.assertEqual(self.codex.read_bytes(), updated_config)
+        self.assertEqual(self.auth.read_bytes(), updated_auth)
+
+    def test_verify_success_and_unauthorized_keep_local_config(self):
+        for status in (200, 401, 403):
+            with self.subTest(status=status), self.models_server(status=status, models=["gpt-6-sol"]) as (root, seen):
+                flags = ("--yes",) if status == 200 else ("--yes", "--verify")
+                output = self.run_setup(*flags, agent="claude", endpoint=root)
+                self.assertEqual(seen, [("/v1/models", f"Bearer {API_KEY}")])
+                if status == 200:
+                    self.assertIn("[aigw] 连通性自检通过：API Key 有效，发现 1 个可用模型", output)
+                else:
+                    self.assertIn(f"HTTP {status}", output)
+                    self.assertIn("状态、有效期和 IP 白名单", output)
+                self.assertEqual(self.config(self.claude)["env"]["ANTHROPIC_AUTH_TOKEN"], API_KEY)
+
+    def test_verify_unreachable_keeps_local_config(self):
+        output = self.run_setup("--verify", agent="claude")
+        self.assertIn("网络、TLS 证书和代理", output)
+        self.assertEqual(self.config(self.claude)["env"]["ANTHROPIC_AUTH_TOKEN"], API_KEY)
+
+    def test_verify_does_not_follow_redirect_with_key(self):
+        with self.models_server(status=302, redirect="http://127.0.0.1:1/redirected") as (root, seen):
+            output = self.run_setup("--verify", agent="claude", endpoint=root)
+        self.assertEqual(seen, [("/v1/models", f"Bearer {API_KEY}")])
+        self.assertIn("HTTP 302", output)
+        self.assertTrue(self.claude.is_file())
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell is unavailable on Windows")
+    def test_shell_syntax(self):
+        subprocess.run(["sh", "-n", str(SCRIPT_DIR / "aigw-setup.sh")], check=True)
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell is unavailable on Windows")
+    def test_shell_forwards_flags_and_fetches_wheel_for_claude(self):
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        fake_python = bin_dir / "python3"
+        fake_python.write_text(
+            '#!/bin/sh\nif [ "$1" = -c ] && [ "$2" = "import tomllib" ]; then exit 1; fi\n'
+            'exec "$AIGW_TEST_PYTHON" "$@"\n', encoding="utf-8"
+        )
+        fake_curl = bin_dir / "curl"
+        fake_curl.write_text(
+            '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in --url) url=$2; shift ;; -o) target=$2; shift ;; esac\n'
+            '  shift\ndone\nprintf "%s\\n" "$url" >> "$AIGW_TEST_DOWNLOADS"\n'
+            'cp "$AIGW_TEST_SCRIPTS/${url##*/}" "$target"\n', encoding="utf-8"
+        )
+        fake_python.chmod(0o700)
+        fake_curl.chmod(0o700)
+        downloads = self.home / "downloads"
+        env = self.env.copy()
+        env.update(
+            PATH=str(bin_dir) + os.pathsep + env["PATH"],
+            AIGW_TEST_PYTHON=sys.executable,
+            AIGW_TEST_SCRIPTS=str(SCRIPT_DIR),
+            AIGW_TEST_DOWNLOADS=str(downloads),
+        )
+        result = subprocess.run(
+            ["sh", str(SCRIPT_DIR / "aigw-setup.sh"), "https://gateway.example/v1/", API_KEY,
+             "claude", "--yes", "--skip-verify"], env=env, capture_output=True, text=True, check=False,
+        )
+        messages = result.stdout + result.stderr
+        self.assertNotIn(API_KEY, messages)
+        self.assertEqual(result.returncode, 0, messages)
+        self.assertEqual(downloads.read_text(encoding="utf-8").splitlines(), [
+            "https://gateway.example/scripts/aigw-setup.py",
+            "https://gateway.example/scripts/tomli-2.2.1-py3-none-any.whl",
+        ])
+        self.assertEqual(self.config(self.claude)["env"]["ANTHROPIC_BASE_URL"], "https://gateway.example")
+
+
+if __name__ == "__main__":
+    unittest.main()

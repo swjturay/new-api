@@ -53,6 +53,7 @@ import {
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
+import { ApiKeysDialogs } from '../api-keys-dialogs'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
@@ -298,6 +299,7 @@ function KeysPage() {
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
+      <ApiKeysDialogs />
       <Toaster />
     </ApiKeysProvider>
   )
@@ -443,6 +445,26 @@ it.each([true, false])(
       await screen.findByText('Verification required')
       expect(copy).not.toHaveBeenCalled()
     }
+  }
+)
+
+it.each(['inline', 'menu'])(
+  'opens quick setup for the selected row from the %s action',
+  async (entry) => {
+    const user = userEvent.setup()
+    const { post } = await renderKeysPage()
+    if (entry === 'menu') {
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    }
+    const action = screen.getByRole(entry === 'menu' ? 'menuitem' : 'button', {
+      name: 'Quick Setup',
+    })
+    expect(post).not.toHaveBeenCalled()
+    await user.click(action)
+    expect(
+      await screen.findByRole('dialog', { name: 'One-Click Agent Setup' })
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledWith('/api/token/7/key')
   }
 )
 
