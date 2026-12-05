@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -386,4 +387,64 @@ func TestAdminUserVerificationPolicy(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.AuthFlow{}).Count(&flows).Error)
 		assert.Zero(t, flows)
 	})
+}
+
+func TestAdminUserInsightsAttributes(t *testing.T) {
+	_, identity, target := setupAdminUserTest(t)
+	admin := common.RoleAdminUser
+	checkAccess := func(want int) {
+		response := adminUserRequest("GET", "/", "", "", service.AuthIdentity{UserID: target.Id}, common.RoleRootUser, nil, middleware.InsightsReadAuth())
+		assert.Equal(t, want, response.Code)
+	}
+	checkAccess(403)
+	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, target.Id))}, service.VerificationMethodPassword)
+	payload := fmt.Sprintf(`{"id":%d,"username":"managed-user","group":"default","department":" 研发 ","insights_access":true,"max_concurrency":-1}`, target.Id)
+	response := adminUserRequest("PUT", "/api/user/", payload, proof, identity, admin, nil, UpdateUser)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	checkAccess(200)
+	response = adminUserRequest("PUT", "/api/user/self", `{"username":"managed-user","department":"changed","insights_access":false,"max_concurrency":7}`, "", service.AuthIdentity{UserID: target.Id}, common.RoleCommonUser, nil, UpdateSelf)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	self, err := model.GetSelfUserById(target.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "研发", self.Department)
+	assert.True(t, self.InsightsAccess)
+	assert.Equal(t, -1, self.MaxConcurrency)
+	response = adminUserRequest("GET", "/api/user/self", "", "", service.AuthIdentity{UserID: target.Id}, common.RoleCommonUser, nil, GetSelf)
+	require.Contains(t, response.Body.String(), `"department":"研发"`)
+	require.Contains(t, response.Body.String(), `"insights_access":true`)
+	require.Contains(t, response.Body.String(), `"max_concurrency":-1`)
+	for _, handler := range []gin.HandlerFunc{GetAllUsers, SearchUsers} {
+		response = adminUserRequest("GET", "/api/user/?department=%E7%A0%94%E5%8F%91&keyword=managed", "", "", identity, admin, nil, handler)
+		assert.Contains(t, response.Body.String(), `"total":1`)
+		assert.Contains(t, response.Body.String(), `"username":"managed-user"`)
+	}
+	require.NoError(t, model.DB.Model(target).Update("status", common.UserStatusDisabled).Error)
+	checkAccess(403)
+	require.NoError(t, model.DB.Model(target).Update("status", common.UserStatusEnabled).Error)
+	proof = issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, target.Id))}, service.VerificationMethodPassword)
+	response = adminUserRequest("PUT", "/api/user/", strings.Replace(payload, "true", "false", 1), proof, identity, admin, nil, UpdateUser)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	checkAccess(403)
+	require.NoError(t, model.DB.Model(target).Update("role", admin).Error)
+	checkAccess(200)
+}
+
+func TestAdminCreateInsightsReader(t *testing.T) {
+	_, identity, _ := setupAdminUserTest(t)
+	operation := service.VerificationOperation{Scope: service.VerificationScopeAdminUserCreate, Context: []byte(`{"role":1,"insights_access":true}`)}
+	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	body := `{"username":"reader","password":"member-password","role":1,"insights_access":true,"max_concurrency":3,"department":" 研发 "}`
+	response := adminUserRequest("POST", "/api/user/", body, "", identity, common.RoleAdminUser, nil, CreateUser)
+	require.Equal(t, 403, response.Code)
+	response = adminUserRequest("POST", "/api/user/", body, proof, identity, common.RoleAdminUser, nil, CreateUser)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	var reader model.User
+	require.NoError(t, model.DB.Where("username = ?", "reader").First(&reader).Error)
+	assert.True(t, reader.InsightsAccess)
+	assert.Equal(t, "研发", reader.Department)
+	assert.Equal(t, 3, reader.MaxConcurrency)
+	for _, invalid := range []string{`"max_concurrency":-2`, fmt.Sprintf(`"department":%q`, strings.Repeat("研", 129))} {
+		response = adminUserRequest("PUT", "/api/user/", fmt.Sprintf(`{"id":%d,"username":"reader",%s}`, reader.Id, invalid), "", identity, common.RoleAdminUser, nil, UpdateUser)
+		assert.Contains(t, response.Body.String(), `"success":false`)
+	}
 }

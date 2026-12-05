@@ -41,6 +41,7 @@ import {
 } from '../../api'
 import { formatDuration, formatResetPeriod } from '../../lib'
 import type { PlanRecord } from '../../types'
+import { PlanVendorBadges } from '../plan-vendor-badges'
 
 interface PaymentMethod {
   type: string
@@ -48,6 +49,7 @@ interface PaymentMethod {
 }
 
 interface Props {
+  vendors: readonly { id: number; name: string }[]
   open: boolean
   onOpenChange: (open: boolean) => void
   plan: PlanRecord | null
@@ -248,6 +250,12 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <span className='max-w-[200px] truncate text-sm font-medium'>
               {plan.title}
             </span>
+          </div>
+          <div className='flex items-center justify-between gap-2'>
+            <span className='text-muted-foreground text-sm'>
+              {t('Applicable Vendors')}
+            </span>
+            <PlanVendorBadges ids={plan.vendor_ids} vendors={props.vendors} />
           </div>
           <div className='flex items-center justify-between'>
             <span className='text-muted-foreground text-sm'>

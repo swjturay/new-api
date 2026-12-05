@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,29 +75,108 @@ func (mi *Model) MatchesName(name string) bool {
 	}
 }
 
-// resolveModelMetadata preserves catalog precedence: exact, prefix, suffix,
-// then contains. The first matching record within a rule type wins.
-func resolveModelMetadata(records []Model, names []string) map[string]*Model {
-	resolved := make(map[string]*Model)
+type modelMetadataIndex struct {
+	exact    map[string]*Model
+	patterns []*Model
+}
+
+func indexModelMetadata(records []Model) modelMetadataIndex {
+	index := modelMetadataIndex{exact: make(map[string]*Model)}
 	for i := range records {
 		if records[i].NameRule == NameRuleExact {
-			resolved[records[i].ModelName] = &records[i]
+			index.exact[records[i].ModelName] = &records[i]
 		}
 	}
 	for _, rule := range []int{NameRulePrefix, NameRuleSuffix, NameRuleContains} {
 		for i := range records {
-			metadata := &records[i]
-			if metadata.NameRule != rule {
-				continue
+			if records[i].NameRule == rule {
+				index.patterns = append(index.patterns, &records[i])
 			}
-			for _, name := range names {
-				if _, exists := resolved[name]; !exists && metadata.MatchesName(name) {
-					resolved[name] = metadata
-				}
+		}
+	}
+	return index
+}
+
+func (index modelMetadataIndex) match(name string) *Model {
+	if record := index.exact[name]; record != nil {
+		return record
+	}
+	for _, record := range index.patterns {
+		if record.MatchesName(name) {
+			return record
+		}
+	}
+	return nil
+}
+
+// resolveModelMetadata preserves catalog precedence: exact, prefix, suffix,
+// then contains. The first matching record within a rule type wins.
+func resolveModelMetadata(records []Model, names []string) map[string]*Model {
+	return indexModelMetadata(records).resolve(names)
+}
+
+func (index modelMetadataIndex) resolve(names []string) map[string]*Model {
+	resolved := maps.Clone(index.exact)
+	for _, name := range names {
+		if resolved[name] == nil {
+			if match := index.match(name); match != nil {
+				resolved[name] = match
 			}
 		}
 	}
 	return resolved
+}
+
+// Pricing refreshes replace the snapshot. Memoize other concrete names as
+// they arrive, bounding memory even for arbitrary client-supplied names.
+var modelVendorCache struct {
+	db    *gorm.DB
+	index modelMetadataIndex
+	ids   map[string]int
+}
+
+func ResolveModelVendorID(name string) (int, error) {
+	if name == "" {
+		return 0, nil
+	}
+	if DB == nil {
+		return 0, errors.New("model metadata database is unavailable")
+	}
+	updatePricingLock.RLock()
+	id, found := modelVendorCache.ids[name]
+	sameDB := modelVendorCache.db == DB
+	updatePricingLock.RUnlock()
+	if found && sameDB {
+		return id, nil
+	}
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	if modelVendorCache.db != DB {
+		if err := updatePricing(); err != nil {
+			return 0, err
+		}
+	}
+	if id, ok := modelVendorCache.ids[name]; ok {
+		return id, nil
+	}
+	id = 0
+	if meta := modelVendorCache.index.match(name); meta != nil {
+		id = meta.VendorID
+	}
+	if len(modelVendorCache.ids) < 65536 {
+		modelVendorCache.ids[name] = id
+	}
+	return id, nil
+}
+
+func ResolveFirstModelVendorID(names ...string) (int, error) {
+	for _, name := range names {
+		id, err := ResolveModelVendorID(name)
+		if err != nil || id > 0 {
+			return id, err
+		}
+	}
+	return 0, nil
 }
 
 // FillModelSquareStates applies the same metadata policy as the public catalog
@@ -234,7 +314,7 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
 }
 
 func (mi *Model) Insert() error {
-	return metadataTransaction(func(tx *gorm.DB) error {
+	err := metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -247,6 +327,10 @@ func (mi *Model) Insert() error {
 		mi.Status, mi.SyncOfficial = status, syncOfficial
 		return tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]any{"status": status, "sync_official": syncOfficial}).Error
 	})
+	if err == nil {
+		RefreshPricing()
+	}
+	return err
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
@@ -259,7 +343,7 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
-	return metadataTransaction(func(tx *gorm.DB) error {
+	err := metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -267,6 +351,10 @@ func (mi *Model) Update() error {
 		return tx.Model(&Model{}).Where("id = ?", mi.Id).
 			Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").Updates(mi).Error
 	})
+	if err == nil {
+		RefreshPricing()
+	}
+	return err
 }
 
 func (mi *Model) Delete() error {

@@ -131,7 +131,6 @@ func CreateModelMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.RefreshPricing()
 	m.HasMetadata = m.Id > 0
 	common.ApiSuccess(c, &m)
 }
@@ -161,6 +160,7 @@ func UpdateModelMeta(c *gin.Context) {
 			return
 		}
 		model.BumpSyncTopic(model.SyncTopicModels)
+		model.RefreshPricing()
 	} else {
 		if strings.TrimSpace(m.ModelName) == "" {
 			common.ApiErrorT(c, "Model name cannot be empty")
@@ -184,7 +184,6 @@ func UpdateModelMeta(c *gin.Context) {
 			return
 		}
 	}
-	model.RefreshPricing()
 	m.HasMetadata = m.Id > 0
 	common.ApiSuccess(c, &m)
 }

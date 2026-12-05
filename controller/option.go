@@ -191,6 +191,16 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
+	if option.Key == "DepartmentOptions" {
+		if names, ok := option.Value.([]any); ok {
+			data, err := common.Marshal(names)
+			if err != nil {
+				common.ApiErrorT(c, "Invalid parameters")
+				return
+			}
+			option.Value = string(data)
+		}
+	}
 	switch option.Value.(type) {
 	case bool:
 		option.Value = common.Interface2String(option.Value.(bool))

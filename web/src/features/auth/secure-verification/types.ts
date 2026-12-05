@@ -57,7 +57,10 @@ export type VerificationOperation =
       context: { provider: string; email?: string; code?: string }
     }
   | { scope: 'account.binding.unbind'; context: { provider_id: number } }
-  | { scope: 'admin.user.create'; context: { role: number } }
+  | {
+      scope: 'admin.user.create'
+      context: { role: number; insights_access?: boolean }
+    }
   | {
       scope:
         | 'admin.user.update'

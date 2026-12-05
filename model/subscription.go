@@ -1,8 +1,10 @@
 package model
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,8 +41,8 @@ var (
 )
 
 const (
-	subscriptionPlanCacheNamespace     = "new-api:subscription_plan:v1"
-	subscriptionPlanInfoCacheNamespace = "new-api:subscription_plan_info:v1"
+	subscriptionPlanCacheNamespace     = "new-api:subscription_plan:v2"
+	subscriptionPlanInfoCacheNamespace = "new-api:subscription_plan_info:v2"
 )
 
 var (
@@ -154,9 +156,57 @@ func PurgeSubscriptionPlanCache() error {
 	return getSubscriptionPlanInfoCache().Purge()
 }
 
+// NormalizeVendorIDs locks the selected vendors until the plan write commits.
+func (plan *SubscriptionPlan) NormalizeVendorIDs(tx *gorm.DB) error {
+	if len(plan.VendorIDs) == 0 {
+		return nil
+	}
+	slices.Sort(plan.VendorIDs)
+	plan.VendorIDs = slices.Compact(plan.VendorIDs)
+	var vendors []Vendor
+	if err := lockForUpdate(tx).Select("id").Where("id IN ?", []int(plan.VendorIDs)).Order("id").Find(&vendors).Error; err != nil {
+		return err
+	}
+	if plan.VendorIDs[0] <= 0 || len(vendors) != len(plan.VendorIDs) {
+		return common.NewMessage("Invalid parameters")
+	}
+	return nil
+}
+
+type VendorIDs []int
+
+func (ids VendorIDs) Value() (driver.Value, error) {
+	if len(ids) == 0 {
+		return "[]", nil
+	}
+	data, err := common.Marshal([]int(ids))
+	return string(data), err
+}
+
+func (ids *VendorIDs) Scan(value any) error {
+	var text string
+	switch v := value.(type) {
+	case nil:
+		*ids = nil
+		return nil
+	case []byte:
+		text = string(v)
+	case string:
+		text = v
+	default:
+		return fmt.Errorf("invalid vendor_ids column type %T", value)
+	}
+	if strings.TrimSpace(text) == "" {
+		*ids = nil
+		return nil
+	}
+	return common.UnmarshalJsonStr(text, ids)
+}
+
 // Subscription plan
 type SubscriptionPlan struct {
-	Id int `json:"id"`
+	VendorIDs VendorIDs `json:"vendor_ids,omitempty" gorm:"column:vendor_ids;type:text"`
+	Id        int       `json:"id"`
 
 	Title    string `json:"title" gorm:"type:varchar(128);not null"`
 	Subtitle string `json:"subtitle" gorm:"type:varchar(255);default:''"`
@@ -1312,8 +1362,91 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 	return tx.Save(sub).Error
 }
 
-// PreConsumeUserSubscription pre-consumes from any active subscription total quota.
-func PreConsumeUserSubscription(requestId string, userId int, modelName string, quotaType int, amount int64) (*SubscriptionPreConsumeResult, error) {
+var ErrNoSubscriptionForModel = errors.New("no active subscription covers this model")
+var ErrSubscriptionQuotaInsufficient = errors.New("subscription quota insufficient")
+var errSubscriptionVendorRequired = errors.New("subscription plan requires model vendor")
+
+func activeSubscriptionPool(tx *gorm.DB, userID int, now int64, reset bool, resolveVendorID func() (int, error)) ([]UserSubscription, error) {
+	if userID <= 0 {
+		return nil, errors.New("invalid userId")
+	}
+	query := tx
+	if reset {
+		query = lockForUpdate(tx)
+	}
+	var subs []UserSubscription
+	if err := query.Where("user_id = ? AND status = ? AND end_time > ?", userID, "active", now).Order("end_time asc, id asc").Find(&subs).Error; err != nil {
+		return nil, err
+	}
+	if len(subs) == 0 {
+		return nil, nil
+	}
+	// Read current scopes together. A stale display-cache entry must never
+	// authorize spending from a plan whose vendor scope has changed.
+	planIDs := make([]int, 0, len(subs))
+	for _, sub := range subs {
+		planIDs = append(planIDs, sub.PlanId)
+	}
+	var plans []SubscriptionPlan
+	if err := tx.Where("id IN ?", planIDs).Find(&plans).Error; err != nil {
+		return nil, err
+	}
+	byID := make(map[int]*SubscriptionPlan, len(plans))
+	hasVendorScope := false
+	for i := range plans {
+		byID[plans[i].Id] = &plans[i]
+		hasVendorScope = hasVendorScope || len(plans[i].VendorIDs) > 0
+	}
+	var vendorID int
+	if hasVendorScope {
+		var err error
+		vendorID, err = resolveVendorID()
+		if err != nil {
+			return nil, err
+		}
+	}
+	var matched, wildcard []UserSubscription
+	for _, sub := range subs {
+		plan := byID[sub.PlanId]
+		if plan == nil {
+			return nil, gorm.ErrRecordNotFound
+		}
+		if reset {
+			if err := maybeResetUserSubscriptionWithPlanTx(tx, &sub, plan, now); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case len(plan.VendorIDs) == 0:
+			wildcard = append(wildcard, sub)
+		case vendorID > 0 && slices.Contains(plan.VendorIDs, vendorID):
+			matched = append(matched, sub)
+		}
+	}
+	if len(matched) > 0 {
+		return matched, nil
+	}
+	return wildcard, nil
+}
+
+func HasActiveUserSubscriptionForModel(userID int, names ...string) (bool, error) {
+	pool, err := activeSubscriptionPool(DB, userID, GetDBTimestamp(), false, func() (int, error) {
+		return ResolveFirstModelVendorID(names...)
+	})
+	return len(pool) > 0, err
+}
+
+func UserActiveSubscriptionsAllowWalletOverflowForModel(userID int, names ...string) (bool, error) {
+	pool, err := activeSubscriptionPool(DB, userID, GetDBTimestamp(), false, func() (int, error) {
+		return ResolveFirstModelVendorID(names...)
+	})
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(pool, func(sub UserSubscription) bool { return !sub.AllowWalletOverflow }), nil
+}
+
+func PreConsumeUserSubscription(requestId string, userId int, modelName string, quotaType int, amount int64, fallbackNames ...string) (*SubscriptionPreConsumeResult, error) {
 	if userId <= 0 {
 		return nil, errors.New("invalid userId")
 	}
@@ -1325,9 +1458,12 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 	}
 	now := GetDBTimestamp()
 
+	// A cold vendor lookup uses DB. Release the transaction's connection before
+	// resolving, then recheck the subscriptions and plans under the lock.
+	var vendorID int
+	vendorErr := errSubscriptionVendorRequired
 	returnValue := &SubscriptionPreConsumeResult{}
-
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	preConsume := func(tx *gorm.DB) error {
 		var existing SubscriptionPreConsumeRecord
 		query := tx.Where("request_id = ?", requestId).Limit(1).Find(&existing)
 		if query.Error != nil {
@@ -1349,25 +1485,16 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			return nil
 		}
 
-		var subs []UserSubscription
-		if err := lockForUpdate(tx).
-			Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
-			Order("end_time asc, id asc").
-			Find(&subs).Error; err != nil {
-			return errors.New("no active subscription")
+		pool, err := activeSubscriptionPool(tx, userId, now, true, func() (int, error) {
+			return vendorID, vendorErr
+		})
+		if err != nil {
+			return err
 		}
-		if len(subs) == 0 {
-			return errors.New("no active subscription")
+		if len(pool) == 0 {
+			return ErrNoSubscriptionForModel
 		}
-		for _, candidate := range subs {
-			sub := candidate
-			plan, err := getSubscriptionPlanByIdTx(tx, sub.PlanId)
-			if err != nil {
-				return err
-			}
-			if err := maybeResetUserSubscriptionWithPlanTx(tx, &sub, plan, now); err != nil {
-				return err
-			}
+		for _, sub := range pool {
 			usedBefore := sub.AmountUsed
 			if sub.AmountTotal > 0 {
 				remain := sub.AmountTotal - usedBefore
@@ -1408,8 +1535,17 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			returnValue.AmountUsedAfter = sub.AmountUsed
 			return nil
 		}
-		return fmt.Errorf("subscription quota insufficient, need=%d", amount)
-	})
+		return fmt.Errorf("%w, need=%d", ErrSubscriptionQuotaInsufficient, amount)
+	}
+	err := DB.Transaction(preConsume)
+	if errors.Is(err, errSubscriptionVendorRequired) {
+		vendorID, vendorErr = ResolveFirstModelVendorID(append([]string{modelName}, fallbackNames...)...)
+		if vendorErr != nil {
+			return nil, vendorErr
+		}
+		now = GetDBTimestamp()
+		err = DB.Transaction(preConsume)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1496,6 +1632,7 @@ func CleanupSubscriptionPreConsumeRecords(olderThanSeconds int64) (int64, error)
 }
 
 type SubscriptionPlanInfo struct {
+	VendorIDs VendorIDs `json:"vendor_ids,omitempty"`
 	PlanId    int
 	PlanTitle string
 }
@@ -1519,6 +1656,7 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 	info := &SubscriptionPlanInfo{
 		PlanId:    sub.PlanId,
 		PlanTitle: plan.Title,
+		VendorIDs: plan.VendorIDs,
 	}
 	_ = getSubscriptionPlanInfoCache().SetWithTTL(cacheKey, *info, subscriptionPlanInfoCacheTTL())
 	return info, nil

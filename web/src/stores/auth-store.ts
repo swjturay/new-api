@@ -28,6 +28,9 @@ export type UserPermissions = {
 }
 
 export interface AuthUser {
+  department?: string
+  insights_access?: boolean
+  max_concurrency?: number
   has_password?: boolean
   id: number
   username: string

@@ -42,6 +42,7 @@ import {
   getUserRoleOptions,
   isUserDeleted,
 } from '../constants'
+import { useDepartmentOptions } from '../lib/use-department-options'
 import type { User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
@@ -64,6 +65,7 @@ function isDisabledUserRow(user: User) {
 
 export function UsersTable() {
   const { t } = useTranslation()
+  const departments = useDepartmentOptions()
   const columns = useUsersColumns()
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -85,6 +87,7 @@ export function UsersTable() {
     columnFilters: [
       { columnId: 'status', searchKey: 'status', type: 'array' },
       { columnId: 'role', searchKey: 'role', type: 'array' },
+      { columnId: 'department', searchKey: 'department', type: 'array' },
       { columnId: 'group', searchKey: 'group', type: 'array' },
     ],
   })
@@ -96,6 +99,11 @@ export function UsersTable() {
     (columnFilters.find((filter) => filter.id === 'role')?.value as
       | string[]
       | undefined) ?? []
+  const department = (
+    columnFilters.find((filter) => filter.id === 'department')?.value as
+      | string[]
+      | undefined
+  )?.[0]
   const groupFilter =
     (columnFilters.find((filter) => filter.id === 'group')?.value as
       | string[]
@@ -138,6 +146,7 @@ export function UsersTable() {
       globalFilter,
       statusFilter,
       roleFilter,
+      department,
       groupFilter,
       sortParams,
       refreshTrigger,
@@ -151,6 +160,7 @@ export function UsersTable() {
       const params = {
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
+        department,
         ...sortParams,
       }
 
@@ -240,6 +250,20 @@ export function UsersTable() {
             columnId: 'role',
             title: t('Role'),
             options: getUserRoleOptions(t),
+            singleSelect: true,
+          },
+          {
+            columnId: 'department',
+            title: t('Department'),
+            options: [
+              ...new Set([
+                ...departments,
+                department,
+                ...users.map((user) => user.department),
+              ]),
+            ]
+              .filter((name): name is string => !!name)
+              .map((name) => ({ label: name, value: name })),
             singleSelect: true,
           },
           {

@@ -36,6 +36,7 @@ import { PasswordStrength } from '@/components/password-strength'
 import { PermissionMatrix } from '@/components/permission-matrix'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
@@ -64,6 +65,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -97,6 +99,7 @@ import {
   transformFormDataToPayload,
   transformUserToFormDefaults,
 } from '../lib'
+import { useDepartmentOptions } from '../lib/use-department-options'
 import type { User } from '../types'
 import { UserQuotaDialog } from './user-quota-dialog'
 import { useUsers } from './users-provider'
@@ -113,6 +116,7 @@ export function UsersMutateDrawer({
   currentRow,
 }: UsersMutateDrawerProps) {
   const { t } = useTranslation()
+  const departments = useDepartmentOptions()
   const isUpdate = !!currentRow
   const { triggerRefresh, requestVerification } = useUsers()
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -203,11 +207,27 @@ export function UsersMutateDrawer({
       ) {
         delete payload.admin_permissions
       }
+      if (isUpdate) {
+        const defaults = form.formState.defaultValues
+        if (payload.department === defaults?.department) {
+          delete payload.department
+        }
+        if (payload.max_concurrency === defaults?.max_concurrency) {
+          delete payload.max_concurrency
+        }
+        if (payload.insights_access === defaults?.insights_access) {
+          delete payload.insights_access
+        }
+      }
       // Resetting a password, rewriting admin permissions, or creating an
       // administrator changes who can sign in or what they may do.
       let proofToken: string | undefined
       if (isUpdate && currentRow) {
-        if (payload.password || payload.admin_permissions) {
+        if (
+          payload.password ||
+          payload.admin_permissions ||
+          payload.insights_access !== undefined
+        ) {
           const proof = await requestVerification({
             scope: 'admin.user.update',
             context: { user_id: currentRow.id },
@@ -220,13 +240,16 @@ export function UsersMutateDrawer({
           if (!proof) return
           proofToken = proof.proof_token
         }
-      } else if ((payload.role ?? 0) >= ROLE.ADMIN) {
+      } else if ((payload.role ?? 0) >= ROLE.ADMIN || payload.insights_access) {
         const proof = await requestVerification({
           scope: 'admin.user.create',
-          context: { role: payload.role ?? ROLE.ADMIN },
-          title: t('Verify to create administrator'),
+          context: {
+            role: payload.role ?? ROLE.USER,
+            ...(payload.insights_access && { insights_access: true }),
+          },
+          title: t('Add User'),
           description: t(
-            'Confirm your identity before creating an administrator account.'
+            'Confirm your identity before granting account access.'
           ),
         })
         if (!proof) return
@@ -418,6 +441,76 @@ export function UsersMutateDrawer({
                         value={field.value ?? ''}
                         quietWhenEmpty={isUpdate}
                       />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='department'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Department')}</FormLabel>
+                      <FormControl>
+                        <ComboboxInput
+                          placeholder={t('Select or enter a department')}
+                          emptyText={t('No matches found')}
+                          allowCustomValue
+                          value={field.value}
+                          onValueChange={field.onChange}
+                          options={departments.map((name) => ({
+                            value: name,
+                            label: name,
+                          }))}
+                        />
+                      </FormControl>
+
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='max_concurrency'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Maximum concurrency')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          value={Number.isNaN(field.value) ? '' : field.value}
+                          type='number'
+                          step={1}
+                          min={-1}
+                          onChange={(e) =>
+                            field.onChange(e.target.valueAsNumber)
+                          }
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t('Use 0 for the global default or -1 for unlimited.')}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='insights_access'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Read-only dashboard access')}</FormLabel>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Allows viewing all dashboard data without granting management permissions.'
+                        )}
+                      </FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}

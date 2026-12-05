@@ -62,6 +62,18 @@ describe('API key Auto group form mapping', () => {
     expect(apiKeySchema.parse(legacyApiKey).auto_groups).toBe(null)
   })
 
+  test('leaves the new key group empty when Auto is unavailable', () => {
+    expect(getApiKeyFormDefaultValues(false).group).toBe('')
+  })
+
+  test('editing a key preserves its empty or explicitly selected group', () => {
+    for (const group of ['', 'vip']) {
+      expect(
+        transformApiKeyToFormDefaults({ ...baseApiKey, group }).group
+      ).toBe(group)
+    }
+  })
+
   test('creates an Auto token that inherits the global order', () => {
     const defaults = getApiKeyFormDefaultValues(true)
 

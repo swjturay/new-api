@@ -24,6 +24,7 @@ import { z } from 'zod'
 
 export const subscriptionPlanSchema = z.object({
   id: z.number(),
+  vendor_ids: z.array(z.number()).optional(),
   title: z.string(),
   subtitle: z.string().optional(),
   price_amount: z.number(),

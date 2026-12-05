@@ -61,7 +61,9 @@ import {
   resetUserSubscriptionsByPlan,
 } from '../../api'
 import { formatTimestamp } from '../../lib'
+import { usePlanVendors } from '../../lib/use-plan-vendors'
 import type { PlanRecord, UserSubscriptionRecord } from '../../types'
+import { PlanVendorBadges } from '../plan-vendor-badges'
 
 interface Props {
   open: boolean
@@ -109,6 +111,7 @@ export function UserSubscriptionsDialog(props: Props) {
   const { t } = useTranslation()
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
+  const { data: vendors } = usePlanVendors(props.open)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
   const [selectedPlanId, setSelectedPlanId] = useState<string>('')
@@ -123,10 +126,10 @@ export function UserSubscriptionsDialog(props: Props) {
     subId: number
   } | null>(null)
 
-  const planTitleMap = useMemo(() => {
-    const map = new Map<number, string>()
+  const planMap = useMemo(() => {
+    const map = new Map<number, PlanRecord['plan']>()
     plans.forEach((p) => {
-      if (p.plan.id) map.set(p.plan.id, p.plan.title || `#${p.plan.id}`)
+      if (p.plan.id) map.set(p.plan.id, p.plan)
     })
     return map
   }, [plans])
@@ -294,12 +297,19 @@ export function UserSubscriptionsDialog(props: Props) {
                   header: t('Plan'),
                   cell: (record) => {
                     const sub = record.subscription
+                    const plan = planMap.get(sub.plan_id)
 
                     return (
                       <div>
                         <div className='font-medium'>
-                          {planTitleMap.get(sub.plan_id) || `#${sub.plan_id}`}
+                          {plan?.title || `#${sub.plan_id}`}
                         </div>
+                        {plan && (
+                          <PlanVendorBadges
+                            ids={plan.vendor_ids}
+                            vendors={vendors}
+                          />
+                        )}
                         <div className='text-muted-foreground text-sm'>
                           {t('Source')}: {sub.source || '-'}
                         </div>
@@ -365,7 +375,7 @@ export function UserSubscriptionsDialog(props: Props) {
                             setResetAction({
                               planId: sub.plan_id,
                               planTitle:
-                                planTitleMap.get(sub.plan_id) ||
+                                planMap.get(sub.plan_id)?.title ||
                                 `#${sub.plan_id}`,
                             })
                           }}

@@ -43,7 +43,12 @@ const label = "View other accounts' audit logs"
 const description =
   'View audit records from user and admin roles. Root records are always excluded.'
 
-function renderPermissions(viewerRole: number, allowed?: boolean) {
+function renderPermissions(
+  viewerRole: number,
+  allowed?: boolean,
+  insightsAccess = false,
+  create = false
+) {
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'operator', role: viewerRole })
@@ -71,6 +76,14 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         },
       }
     }
+    if (url === '/api/option/') {
+      return {
+        data: {
+          success: true,
+          data: [{ key: 'DepartmentOptions', value: '["Engineering"]' }],
+        },
+      }
+    }
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default'] } }
     }
@@ -79,7 +92,7 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         data: {
           success: true,
           data: {
-            scope: 'admin.user.update',
+            scope: create ? 'admin.user.create' : 'admin.user.update',
             methods: [{ method: '2fa', available: true }],
             oauth_providers: [],
             password_encryption_enabled: false,
@@ -91,6 +104,7 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
       data: {
         success: true,
         data: {
+          insights_access: insightsAccess,
           ...target,
           admin_permissions:
             allowed === undefined ? {} : { audit: { read: allowed } },
@@ -107,7 +121,7 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         <UsersMutateDrawer
           open
           onOpenChange={() => undefined}
-          currentRow={target}
+          currentRow={create ? undefined : target}
         />
       </UsersProvider>
     </QueryClientProvider>
@@ -194,4 +208,109 @@ it('admin cannot edit the audit permission even when the catalog is available', 
   renderPermissions(10)
   await screen.findByDisplayValue('Managed admin')
   expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
+})
+
+it.each([false, true])(
+  'changing insights access from %s waits for a user-bound proof',
+  async (previous) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          proof_token: 'insights-proof',
+          method: '2fa',
+          scope: 'admin.user.update',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        },
+      },
+    })
+    renderPermissions(100, undefined, previous)
+    await screen.findByDisplayValue('Managed admin')
+    await userEvent.click(
+      screen.getByRole('switch', { name: 'Read-only dashboard access' })
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    const code = await screen.findByLabelText(
+      'Authenticator code or backup code'
+    )
+    expect(put).not.toHaveBeenCalled()
+    await userEvent.type(code, '123456')
+    await userEvent.click(screen.getByRole('button', { name: 'Verify' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/user/',
+        expect.objectContaining({ id: target.id, insights_access: !previous }),
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'insights-proof' },
+          singleUseAuthorization: true,
+        })
+      )
+    )
+    expect(post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        scope: 'admin.user.update',
+        context: { user_id: target.id },
+      }),
+      expect.anything()
+    )
+  }
+)
+
+it('binds a new common user’s insights grant to the create proof', async () => {
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/verify'
+          ? {
+              proof_token: 'create-proof',
+              method: '2fa',
+              scope: 'admin.user.create',
+              expires_at: Math.floor(Date.now() / 1000) + 60,
+            }
+          : {},
+    },
+  }))
+  renderPermissions(100, undefined, false, true)
+  await userEvent.type(screen.getByLabelText('Username'), 'analyst')
+  await userEvent.type(screen.getByLabelText('Password'), 'example-password')
+  await userEvent.type(
+    screen.getByRole('combobox', { name: 'Department' }),
+    'Custom team'
+  )
+  await userEvent.click(
+    screen.getByRole('switch', { name: 'Read-only dashboard access' })
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  const code = await screen.findByLabelText('Authenticator code or backup code')
+  expect(post).not.toHaveBeenCalled()
+  await userEvent.type(code, '123456')
+  await userEvent.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/',
+      expect.objectContaining({
+        role: 1,
+        insights_access: true,
+        department: 'Custom team',
+        max_concurrency: 0,
+      }),
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'create-proof' },
+        singleUseAuthorization: true,
+      })
+    )
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/verify',
+    expect.objectContaining({
+      scope: 'admin.user.create',
+      context: { role: 1, insights_access: true },
+    }),
+    expect.anything()
+  )
 })

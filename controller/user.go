@@ -338,6 +338,7 @@ func Register(c *gin.Context) {
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
+	sortOptions.Department = strings.TrimSpace(c.Query("department"))
 	users, total, err := model.GetAllUsers(pageInfo, sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
@@ -368,6 +369,7 @@ func SearchUsers(c *gin.Context) {
 	}
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
+	sortOptions.Department = strings.TrimSpace(c.Query("department"))
 	users, total, err := model.SearchUsers(keyword, group, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
@@ -510,6 +512,9 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"telegram_id":       user.TelegramId,
 		"group":             user.Group,
 		"quota":             user.Quota,
+		"department":        user.Department,
+		"insights_access":   user.InsightsAccess,
+		"max_concurrency":   user.MaxConcurrency,
 		"used_quota":        user.UsedQuota,
 		"request_count":     user.RequestCount,
 		"aff_code":          user.AffCode,
@@ -650,8 +655,22 @@ func GetUserModels(c *gin.Context) {
 }
 
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := common.DecodeJson(c.Request.Body, &updatedUser)
+	var input struct {
+		model.User
+		Department     *string `json:"department"`
+		InsightsAccess *bool   `json:"insights_access"`
+		MaxConcurrency *int    `json:"max_concurrency"`
+	}
+	err := common.DecodeJson(c.Request.Body, &input)
+	updatedUser := input.User
+	attrs := model.AdminUserAttributes{Department: input.Department, InsightsAccess: input.InsightsAccess, MaxConcurrency: input.MaxConcurrency}
+	if attrs.Department != nil {
+		*attrs.Department = strings.TrimSpace(*attrs.Department)
+	}
+	if common.Validate.Struct(attrs) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if err != nil || updatedUser.Id == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -687,18 +706,24 @@ func UpdateUser(c *gin.Context) {
 	}
 	// Resetting a password or rewriting the admin permission matrix changes what
 	// the managed account can do or who can sign in to it.
-	if updatePassword || updatedUser.AdminPermissions != nil {
+	if attrs.InsightsAccess != nil && *attrs.InsightsAccess == originUser.InsightsAccess {
+		attrs.InsightsAccess = nil
+	}
+	if updatePassword || updatedUser.AdminPermissions != nil || attrs.InsightsAccess != nil {
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: updatedUser.Id})
 		if authorization == nil {
 			return
 		}
 		auditParams["verification_method"] = authorization.Method
+		if attrs.InsightsAccess != nil {
+			auditParams["insights_access"] = *attrs.InsightsAccess
+		}
 		auditParams["password_reset"] = updatePassword
 		auditParams["admin_permissions_updated"] = updatedUser.AdminPermissions != nil
 	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := updatedUser.EditWithTx(tx, updatePassword); err != nil {
+		if err := updatedUser.EditWithTx(tx, updatePassword, attrs); err != nil {
 			return err
 		}
 		touched, err := updateAdminPermissionsForUserInTx(c, tx, updatedUser.Id, originUser.Role, updatedUser.AdminPermissions)
@@ -1000,6 +1025,7 @@ func DeleteSelf(c *gin.Context) {
 func CreateUser(c *gin.Context) {
 	var user model.User
 	err := common.DecodeJson(c.Request.Body, &user)
+	user.Department = strings.TrimSpace(user.Department)
 	user.Username = strings.TrimSpace(user.Username)
 	if err != nil || user.Username == "" || user.Password == "" {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -1021,10 +1047,10 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
 		return
 	}
-	auditParams := map[string]any{"role": user.Role}
+	auditParams := map[string]any{"role": user.Role, "insights_access": user.InsightsAccess}
 	// Creating an administrator grants privilege just like promoting one.
-	if user.Role >= common.RoleAdminUser {
-		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
+	if user.Role >= common.RoleAdminUser || user.InsightsAccess {
+		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role, InsightsAccess: user.InsightsAccess})
 		if authorization == nil {
 			return
 		}
@@ -1032,10 +1058,13 @@ func CreateUser(c *gin.Context) {
 	}
 	// Even for admin users, we cannot fully trust them!
 	cleanUser := model.User{
-		Username:    user.Username,
-		Password:    user.Password,
-		DisplayName: user.DisplayName,
-		Role:        user.Role, // 保持管理员设置的角色
+		Department:     user.Department,
+		InsightsAccess: user.InsightsAccess,
+		MaxConcurrency: user.MaxConcurrency,
+		Username:       user.Username,
+		Password:       user.Password,
+		DisplayName:    user.DisplayName,
+		Role:           user.Role, // 保持管理员设置的角色
 	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {

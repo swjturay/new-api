@@ -307,10 +307,19 @@ describe('vendor management', () => {
       screen.queryByRole('button', { name: 'first-page-model' })
     ).not.toBeInTheDocument()
   })
-  it('shows linked record counts when the server refuses batch deletion', async () => {
+  it.each([
+    [
+      'VENDOR_REFERENCED',
+      'Vendors still have 2 linked model records. Transfer or clear their assignments first.',
+    ],
+    [
+      'VENDOR_PLAN_REFERENCED',
+      'Update the subscription plans that use these vendors before deleting them.',
+    ],
+  ])('explains a refused batch deletion for %s', async (code, message) => {
     vi.spyOn(api, 'post').mockRejectedValue(
       new AxiosError('Referenced', '409', undefined, undefined, {
-        data: { code: 'VENDOR_REFERENCED', reference_counts: { 3: 2 } },
+        data: { code, reference_counts: { 3: 2 } },
         status: 409,
       } as never)
     )
@@ -322,11 +331,7 @@ describe('vendor management', () => {
     )
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Preview changes' }))
-    expect(
-      await screen.findByText(
-        'Vendors still have 2 linked model records. Transfer or clear their assignments first.'
-      )
-    ).toBeVisible()
+    expect(await screen.findByText(message)).toBeVisible()
     expect(
       screen.queryByRole('button', { name: 'Apply changes' })
     ).not.toBeInTheDocument()

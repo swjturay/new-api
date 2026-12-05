@@ -16,10 +16,14 @@ var ErrVendorConflict = errors.New("vendor data changed; preview again before ap
 
 // VendorReferenceError reports every referenced vendor in a rejected delete.
 type VendorReferenceError struct {
-	Counts map[int]int64 `json:"reference_counts"`
+	PlanReferences bool
+	Counts         map[int]int64 `json:"reference_counts"`
 }
 
 func (e *VendorReferenceError) Error() string {
+	if e.PlanReferences {
+		return "Update the subscription plans that use these vendors before deleting them."
+	}
 	return "vendors are still referenced by models; transfer or clear their assignments first"
 }
 
@@ -94,11 +98,12 @@ type VendorAssignmentModel struct {
 }
 
 type VendorOperationPreview struct {
-	Action  string                  `json:"action"`
-	Sources []Vendor                `json:"sources"`
-	Target  *Vendor                 `json:"target"`
-	Models  []VendorAssignmentModel `json:"models"`
-	Version string                  `json:"version"`
+	scopedPlans []SubscriptionPlan
+	Action      string                  `json:"action"`
+	Sources     []Vendor                `json:"sources"`
+	Target      *Vendor                 `json:"target"`
+	Models      []VendorAssignmentModel `json:"models"`
+	Version     string                  `json:"version"`
 }
 
 type VendorOperationResult struct {
@@ -182,11 +187,29 @@ func buildVendorOperationPreview(db *gorm.DB, operation VendorOperation) (*Vendo
 		preview.Models = append(preview.Models, row)
 		counts[item.VendorID]++
 	}
-	if operation.Action == "delete" && len(models) > 0 {
-		return nil, &VendorReferenceError{Counts: counts}
+	if operation.Action != "assign" {
+		var plans []SubscriptionPlan
+		if err := db.Session(&gorm.Session{}).Select("id", "vendor_ids").Where("vendor_ids IS NOT NULL AND vendor_ids <> ?", "[]").Order("id").Find(&plans).Error; err != nil {
+			return nil, err
+		}
+		for _, plan := range plans {
+			referenced := false
+			for _, id := range plan.VendorIDs {
+				if _, found := slices.BinarySearch(ids, id); found {
+					counts[id]++
+					referenced = true
+				}
+			}
+			if referenced {
+				preview.scopedPlans = append(preview.scopedPlans, plan)
+			}
+		}
+		if operation.Action == "delete" && len(counts) > 0 {
+			return nil, &VendorReferenceError{Counts: counts, PlanReferences: len(preview.scopedPlans) > 0}
+		}
 	}
 	slices.SortFunc(preview.Sources, func(a, b Vendor) int { return a.Id - b.Id })
-	encoded, err := common.Marshal([]any{preview, modelVersions})
+	encoded, err := common.Marshal([]any{preview, modelVersions, preview.scopedPlans})
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +257,17 @@ func applyVendorOperation(operation VendorOperation) (*VendorOperationResult, er
 			for _, vendor := range preview.Sources {
 				result.DeletedVendors = append(result.DeletedVendors, vendor.Id)
 			}
+			for _, plan := range preview.scopedPlans {
+				for i, id := range plan.VendorIDs {
+					if slices.Contains(result.DeletedVendors, id) {
+						plan.VendorIDs[i] = operation.TargetVendorID
+					}
+				}
+				slices.Sort(plan.VendorIDs)
+				if err := tx.Model(&plan).Update("vendor_ids", slices.Compact(plan.VendorIDs)).Error; err != nil {
+					return err
+				}
+			}
 			if err := tx.Where("id IN ?", result.DeletedVendors).Delete(&Vendor{}).Error; err != nil {
 				return err
 			}
@@ -242,6 +276,12 @@ func applyVendorOperation(operation VendorOperation) (*VendorOperationResult, er
 	})
 	if err != nil {
 		return nil, err
+	}
+	if operation.Action == "merge" {
+		if err := PurgeSubscriptionPlanCache(); err != nil {
+			common.SysError(err.Error())
+		}
+		BumpSyncTopic(SyncTopicSubscriptionPlans)
 	}
 	RefreshPricing()
 	return result, nil

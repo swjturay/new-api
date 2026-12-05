@@ -361,6 +361,7 @@ export type BillingSettings = {
 }
 
 export type OperationsSettings = {
+  DepartmentOptions: string[]
   DefaultCollapseSidebar: boolean
   DemoSiteEnabled: boolean
   SelfUseModeEnabled: boolean
@@ -402,6 +403,7 @@ export type OperationsSettings = {
 
 export type SecuritySettings = {
   ModelRequestRateLimitEnabled: boolean
+  DefaultUserMaxConcurrency: number
   ModelRequestRateLimitCount: number
   ModelRequestRateLimitSuccessCount: number
   ModelRequestRateLimitDurationMinutes: number

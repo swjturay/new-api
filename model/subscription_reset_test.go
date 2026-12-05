@@ -199,3 +199,110 @@ func TestAdminResetPlanSubscriptionsNoMatchSucceeds(t *testing.T) {
 	assert.Zero(t, result.UserCount)
 	assert.Empty(t, result.AffectedUserIds)
 }
+
+func TestVendorSubscriptionPoolAndDailyReset(t *testing.T) {
+	func() {
+		previous := DB
+		DB = nil
+		defer func() { DB = previous }()
+		_, err := ResolveModelVendorID("uncached")
+		require.Error(t, err)
+	}()
+	for _, ids := range []VendorIDs{nil, {}, {2, 5}} {
+		data, err := ids.Value()
+		require.NoError(t, err)
+		require.IsType(t, "", data)
+		var scanned VendorIDs
+		require.NoError(t, scanned.Scan(data))
+		assert.ElementsMatch(t, ids, scanned)
+	}
+
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&Model{}, &SubscriptionPreConsumeRecord{}, &Vendor{}))
+	rules := []Model{{ModelName: "pool-exact-tail", VendorID: 40}, {ModelName: "pool-", NameRule: NameRulePrefix, VendorID: 41}, {ModelName: "tail", NameRule: NameRuleSuffix, VendorID: 42}, {ModelName: "inner", NameRule: NameRuleContains, VendorID: 43}}
+	require.NoError(t, DB.Create(&rules).Error)
+	t.Cleanup(func() {
+		require.NoError(t, DB.Unscoped().Delete(&rules).Error)
+		RefreshPricing()
+		require.NoError(t, PurgeSubscriptionPlanCache())
+		require.NoError(t, DB.Where("user_id = ?", 9123).Delete(&SubscriptionPreConsumeRecord{}).Error)
+	})
+	RefreshPricing()
+	for name, want := range map[string]int{"pool-exact-tail": 40, "pool-inner-tail": 41, "inner-tail": 42, "x-inner-y": 43, "unmatched": 0} {
+		id, err := ResolveModelVendorID(name)
+		require.NoError(t, err)
+		assert.Equal(t, want, id, name)
+	}
+	require.NoError(t, DB.Model(&rules[0]).Update("vendor_id", 41).Error)
+	RefreshPricing()
+	vendorID, err := ResolveFirstModelVendorID("unknown", "pool-exact-tail")
+	require.NoError(t, err)
+	assert.Equal(t, 41, vendorID)
+	now := GetDBTimestamp()
+	wildcard := SubscriptionPlan{Id: 9801, Title: "all"}
+	specific := SubscriptionPlan{Id: 9802, Title: "specific", VendorIDs: VendorIDs{41}, QuotaResetPeriod: SubscriptionResetDaily}
+	seedSubscriptionResetPlan(t, &wildcard)
+	seedSubscriptionResetPlan(t, &specific)
+	sub := UserSubscription{UserId: 9123, Status: "active", PlanId: wildcard.Id, EndTime: now + 3600, AmountTotal: 100, AllowWalletOverflow: true}
+	seedSubscriptionResetSub(t, &sub)
+	scoped := UserSubscription{UserId: 9123, Status: "active", PlanId: specific.Id, StartTime: now - 172800, EndTime: now + 172800, AmountTotal: 2, AmountUsed: 2, NextResetTime: now + 3600}
+	seedSubscriptionResetSub(t, &scoped)
+	_, err = PreConsumeUserSubscription("pool-deny", 9123, "unknown", 0, 1, "pool-exact-tail")
+	require.ErrorIs(t, err, ErrSubscriptionQuotaInsufficient)
+	assert.Zero(t, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+	overflow, err := UserActiveSubscriptionsAllowWalletOverflowForModel(9123, "pool-exact-tail")
+	require.NoError(t, err)
+	assert.False(t, overflow)
+	overflow, err = UserActiveSubscriptionsAllowWalletOverflowForModel(9123, "inner-tail")
+	require.NoError(t, err)
+	assert.True(t, overflow)
+	res, err := PreConsumeUserSubscription("pool-wildcard", 9123, "inner-tail", 0, 1)
+	require.NoError(t, err)
+	assert.Equal(t, sub.Id, res.UserSubscriptionId)
+	require.NoError(t, DB.Model(&scoped).Update("next_reset_time", now-1).Error)
+	res, err = PreConsumeUserSubscription("pool-reset", 9123, "pool-exact-tail", 0, 1)
+	require.NoError(t, err)
+	assert.Equal(t, scoped.Id, res.UserSubscriptionId)
+	assert.EqualValues(t, 1, res.AmountUsedAfter)
+	require.NoError(t, DB.Model(&sub).Update("end_time", now-1).Error)
+	_, err = PreConsumeUserSubscription("pool-uncovered", 9123, "inner-tail", 0, 1)
+	require.ErrorIs(t, err, ErrNoSubscriptionForModel)
+}
+
+func TestSubscriptionPoolWithoutModelMetadata(t *testing.T) {
+	useScheduledChannelDatabase(t)
+	tables := []any{&SubscriptionPlan{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{}}
+	require.NoError(t, DB.AutoMigrate(tables...))
+	t.Cleanup(func() { assert.NoError(t, DB.Migrator().DropTable(tables...)) })
+
+	const userID = 123
+	now := GetDBTimestamp()
+	scoped := SubscriptionPlan{Title: "expired", VendorIDs: VendorIDs{42}}
+	seedSubscriptionResetPlan(t, &scoped)
+	seedSubscriptionResetSub(t, &UserSubscription{UserId: userID, PlanId: scoped.Id, Status: "active", EndTime: now - 1})
+
+	active, err := HasActiveUserSubscriptionForModel(userID, "uncached")
+	require.NoError(t, err)
+	assert.False(t, active)
+	overflow, err := UserActiveSubscriptionsAllowWalletOverflowForModel(userID, "uncached")
+	require.NoError(t, err)
+	assert.True(t, overflow)
+	_, err = PreConsumeUserSubscription("no-sub", userID, "uncached", 0, 1)
+	require.ErrorIs(t, err, ErrNoSubscriptionForModel)
+
+	wildcard := SubscriptionPlan{Title: "all models"}
+	seedSubscriptionResetPlan(t, &wildcard)
+	sub := UserSubscription{UserId: userID, PlanId: wildcard.Id, Status: "active", EndTime: now + 3600, AmountTotal: 10}
+	seedSubscriptionResetSub(t, &sub)
+
+	active, err = HasActiveUserSubscriptionForModel(userID, "uncached")
+	require.NoError(t, err)
+	assert.True(t, active)
+	overflow, err = UserActiveSubscriptionsAllowWalletOverflowForModel(userID, "uncached")
+	require.NoError(t, err)
+	assert.False(t, overflow)
+	result, err := PreConsumeUserSubscription("wildcard", userID, "uncached", 0, 1)
+	require.NoError(t, err)
+	assert.Equal(t, sub.Id, result.UserSubscriptionId)
+	assert.EqualValues(t, 1, result.AmountUsedAfter)
+}

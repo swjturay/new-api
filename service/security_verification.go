@@ -100,7 +100,8 @@ type AdminUserBindingContext struct {
 }
 
 type AdminUserCreateContext struct {
-	Role int `json:"role"`
+	InsightsAccess bool `json:"insights_access,omitempty"`
+	Role           int  `json:"role"`
 }
 
 // AccessTokenGenerateContext binds a creation proof to the exact grant. Scopes
@@ -222,7 +223,11 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		normalized = context
 	case VerificationScopeAdminUserCreate:
 		var context AdminUserCreateContext
-		if len(fields) != 1 || common.Unmarshal(fields["role"], &context.Role) != nil || context.Role < common.RoleAdminUser || !common.IsValidateRole(context.Role) {
+		expectedFields := 1
+		if _, exists := fields["insights_access"]; exists {
+			expectedFields++
+		}
+		if len(fields) != expectedFields || fields["role"] == nil || common.Unmarshal(operation.Context, &context) != nil || (context.Role < common.RoleAdminUser && !context.InsightsAccess) || !common.IsValidateRole(context.Role) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context

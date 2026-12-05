@@ -785,3 +785,40 @@ func TestCompatibleUsageCriticalRateLimit(t *testing.T) {
 	engine.ServeHTTP(recorder, req)
 	assert.Equal(t, "dashboard", recorder.Body.String())
 }
+
+func TestRelayUserConcurrencyRoutes(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	setupRelayRouterTestDB(t)
+	user := model.User{Username: "limit-user", Quota: 100, Group: "default", MaxConcurrency: 1}
+	require.NoError(t, model.DB.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "limitedrequests", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowUserQuotaQuery: true}
+	require.NoError(t, model.DB.Create(&token).Error)
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}))
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
+	release, err := service.AcquireUserSlot(t.Context(), user.Id, 1, "in-flight")
+	require.NoError(t, err)
+	defer release()
+	for _, path := range []string{"/chat/completions", "/v1/responses", "/images/generations", "/v1beta/models/example:generateContent", "/models", "/usage", "/messages/count_tokens"} {
+		method := http.MethodPost
+		if path == "/models" || path == "/usage" {
+			method = http.MethodGet
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"model":"example","messages":[{"role":"user","content":"hello"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token.Key)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		switch path {
+		case "/models", "/usage", "/messages/count_tokens":
+			assert.NotEqual(t, 429, recorder.Code, path)
+		default:
+			assert.Equal(t, 429, recorder.Code, path)
+			assert.Contains(t, recorder.Body.String(), "user_concurrency_limit_exceeded", path)
+		}
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Log{}).Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Count(&count).Error)
+	assert.Zero(t, count)
+}

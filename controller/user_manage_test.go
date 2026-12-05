@@ -724,3 +724,22 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 		})
 	}
 }
+
+func TestInsightsRevocationWithCachedUser(t *testing.T) {
+	_, identity, user := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(user).Update("insights_access", true).Error)
+	server := miniredis.RunT(t)
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	common.RedisEnabled = true
+	t.Cleanup(func() { assert.NoError(t, common.RDB.Close()); common.RDB, common.RedisEnabled = oldClient, oldEnabled })
+	read := func() int {
+		return adminUserRequest("GET", "/", "", "", service.AuthIdentity{UserID: user.Id}, common.RoleCommonUser, nil, middleware.InsightsReadAuth()).Code
+	}
+	require.Equal(t, http.StatusOK, read())
+	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, user.Id))}, service.VerificationMethodPassword)
+	body := fmt.Sprintf(`{"id":%d,"username":"managed-user","group":"default","insights_access":false}`, user.Id)
+	response := adminUserRequest("PUT", "/api/user/", body, proof, identity, common.RoleAdminUser, nil, UpdateUser)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	assert.Equal(t, http.StatusForbidden, read())
+}

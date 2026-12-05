@@ -72,6 +72,10 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 
 			t.Run("user_metadata_and_partial_refresh", func(t *testing.T) {
 				for _, fields := range []map[string]any{
+					{"CacheSchema": 2},
+					{"Department": "changed"},
+					{"InsightsAccess": true},
+					{"MaxConcurrency": -1},
 					{"Role": common.RoleRootUser},
 					{"AuthVersion": 99, "Status": common.UserStatusDisabled},
 					{"Group": "admin", "Setting": `{"language":"evil"}`},

@@ -29,8 +29,9 @@ var userSortColumns = map[string]string{
 }
 
 type UserSortOptions struct {
-	SortBy    string
-	SortOrder string
+	Department string
+	SortBy     string
+	SortOrder  string
 }
 
 func NewUserSortOptions(sortBy string, sortOrder string) UserSortOptions {
@@ -77,6 +78,9 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
+	Department           string                     `json:"department" gorm:"type:varchar(128);default:'';index" validate:"max=128"`
+	InsightsAccess       bool                       `json:"insights_access" gorm:"default:false"`
+	MaxConcurrency       int                        `json:"max_concurrency" gorm:"type:int;default:0" validate:"gte=-1"`
 	Id                   int                        `json:"id"`
 	Username             string                     `json:"username" gorm:"unique;index" validate:"max=20"`
 	Password             string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
@@ -116,16 +120,19 @@ type User struct {
 
 func (user *User) ToBaseUser() *UserBase {
 	cache := &UserBase{
-		Id:          user.Id,
-		Group:       user.Group,
-		Quota:       user.Quota,
-		Status:      user.Status,
-		Role:        user.Role,
-		Username:    user.Username,
-		Setting:     user.Setting,
-		Email:       user.Email,
-		AuthVersion: user.AuthVersion,
-		CacheSchema: userCacheSchemaVersion,
+		Department:     user.Department,
+		InsightsAccess: user.InsightsAccess,
+		MaxConcurrency: user.MaxConcurrency,
+		Id:             user.Id,
+		Group:          user.Group,
+		Quota:          user.Quota,
+		Status:         user.Status,
+		Role:           user.Role,
+		Username:       user.Username,
+		Setting:        user.Setting,
+		Email:          user.Email,
+		AuthVersion:    user.AuthVersion,
+		CacheSchema:    userCacheSchemaVersion,
 	}
 	return cache
 }
@@ -413,15 +420,19 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	}()
 
 	// Get total count within transaction
-	err = tx.Unscoped().Model(&User{}).Count(&total).Error
+	order := resolveUserSortOptions(sortOptions)
+	query := tx.Unscoped().Model(&User{})
+	if order.Department != "" {
+		query = query.Where("department = ?", order.Department)
+	}
+	err = query.Count(&total).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
 	}
 
 	// Get paginated users within same transaction
-	order := resolveUserSortOptions(sortOptions)
-	err = order.Apply(tx.Unscoped()).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
+	err = order.Apply(query).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -467,6 +478,9 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	}
 
 	query = query.Where("("+likeCondition+")", likeArgs...)
+	if department := resolveUserSortOptions(sortOptions).Department; department != "" {
+		query = query.Where("department = ?", department)
+	}
 	if group != "" {
 		query = query.Where(commonGroupCol+" = ?", group)
 	}
@@ -533,7 +547,7 @@ func GetSelfUserById(id int) (*User, error) {
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
-		"stripe_customer", "auth_version",
+		"stripe_customer", "auth_version", "department", "insights_access", "max_concurrency",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
@@ -833,6 +847,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		}
 	}
 	if err = tx.Model(&current).Omit(
+		"department", "insights_access", "max_concurrency",
 		"access_token",
 		"quota",
 		"used_quota",
@@ -867,7 +882,13 @@ func (user *User) Edit(updatePassword bool) error {
 	return nil
 }
 
-func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
+type AdminUserAttributes struct {
+	Department     *string `json:"department" validate:"omitempty,max=128"`
+	InsightsAccess *bool   `json:"insights_access"`
+	MaxConcurrency *int    `json:"max_concurrency" validate:"omitempty,gte=-1"`
+}
+
+func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool, attributes ...AdminUserAttributes) error {
 	var err error
 	if updatePassword {
 		user.Password, err = common.HashAccountPassword(user.Password)
@@ -888,10 +909,25 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 
 	current := User{}
-	if err = tx.First(&current, user.Id).Error; err != nil {
+	if err = lockForUpdate(tx).First(&current, user.Id).Error; err != nil {
 		return err
 	}
 	authChanged := (updatePassword && current.Password != newUser.Password) || current.Group != newUser.Group
+	if len(attributes) > 0 {
+		a := attributes[0]
+		if a.Department != nil {
+			updates["department"] = *a.Department
+			authChanged = authChanged || current.Department != *a.Department
+		}
+		if a.InsightsAccess != nil {
+			updates["insights_access"] = *a.InsightsAccess
+			authChanged = authChanged || current.InsightsAccess != *a.InsightsAccess
+		}
+		if a.MaxConcurrency != nil {
+			updates["max_concurrency"] = *a.MaxConcurrency
+			authChanged = authChanged || current.MaxConcurrency != *a.MaxConcurrency
+		}
+	}
 	if authChanged {
 		newUser.AuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
 		if err != nil {

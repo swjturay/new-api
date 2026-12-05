@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -1809,4 +1811,73 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 			assert.Equal(t, testCase.wantQuota, task.Quota)
 		})
 	}
+}
+
+func TestVendorSubscriptionFunding(t *testing.T) {
+	truncate(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Ability{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}))
+	rule := model.Model{ModelName: "vendor-funding", VendorID: 123}
+	require.NoError(t, model.DB.Create(&rule).Error)
+	plan := model.SubscriptionPlan{Title: "vendor-funding", VendorIDs: model.VendorIDs{123}}
+	require.NoError(t, model.DB.Create(&plan).Error)
+	t.Cleanup(func() {
+		assert.NoError(t, model.DB.Unscoped().Delete(&rule).Error)
+		assert.NoError(t, model.DB.Delete(&plan).Error)
+		model.RefreshPricing()
+	})
+	model.RefreshPricing()
+	seedUser(t, 6031, 100)
+	sub := model.UserSubscription{UserId: 6031, PlanId: plan.Id, EndTime: time.Now().Add(time.Hour).Unix(), Status: "active", AmountTotal: 1, AmountUsed: 1}
+	require.NoError(t, model.DB.Create(&sub).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{UserId: 6031, RequestId: "vendor-funding", OriginModelName: "vendor-funding", BillingModelName: "unknown", IsPlayground: true}
+	info.UserSetting.BillingPreference = "subscription_first"
+	lookupErr := errors.New("vendor metadata unavailable")
+	require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register("fail_model_lookup", func(tx *gorm.DB) {
+		if tx.Statement.Table == "models" {
+			tx.AddError(lookupErr)
+		}
+	}))
+	model.InvalidatePricingCache()
+	session, failed := NewBillingSession(c, info, 1)
+	// A wildcard plan would match any model if the lookup error were lost.
+	wildcard := model.SubscriptionPlan{Title: "wildcard"}
+	require.NoError(t, model.DB.Create(&wildcard).Error)
+	wildcardSub := model.UserSubscription{UserId: info.UserId, PlanId: wildcard.Id, EndTime: sub.EndTime, Status: "active", AmountTotal: 100, AllowWalletOverflow: true}
+	require.NoError(t, model.DB.Create(&wildcardSub).Error)
+	_, consumeErr := model.PreConsumeUserSubscription("failed-vendor", info.UserId, info.OriginModelName, 0, 1)
+	assert.ErrorIs(t, consumeErr, lookupErr)
+	overflow, overflowErr := model.UserActiveSubscriptionsAllowWalletOverflowForModel(info.UserId, info.OriginModelName)
+	assert.ErrorIs(t, overflowErr, lookupErr)
+	assert.False(t, overflow)
+	require.NoError(t, model.DB.First(&wildcardSub, wildcardSub.Id).Error)
+	assert.Zero(t, wildcardSub.AmountUsed)
+	require.NoError(t, model.DB.Delete(&wildcardSub).Error)
+	require.NoError(t, model.DB.Delete(&wildcard).Error)
+	require.NoError(t, model.DB.Callback().Query().Remove("fail_model_lookup"))
+	require.Nil(t, session)
+	require.NotNil(t, failed)
+	assert.Equal(t, relaytypes.ErrorCodeQueryDataError, failed.GetErrorCode())
+	assert.ErrorContains(t, failed, lookupErr.Error())
+	assert.Equal(t, 100, getUserQuota(t, 6031))
+	_, denied := NewBillingSession(c, info, 1)
+	require.NotNil(t, denied)
+	assert.Equal(t, relaytypes.ErrorCodeInsufficientUserQuota, denied.GetErrorCode())
+	info.OriginModelName = "unclaimed"
+	// An uncovered model is rejected before any token reservation.
+	info.IsPlayground = false
+	info.UserSetting.BillingPreference = "subscription_only"
+	_, denied = NewBillingSession(c, info, 1)
+	require.NotNil(t, denied)
+	assert.Equal(t, relaytypes.ErrorCodeInsufficientUserQuota, denied.GetErrorCode())
+	info.IsPlayground = true
+	info.UserSetting.BillingPreference = "subscription_first"
+	_, denied = NewBillingSession(c, info, 1)
+	require.Nil(t, denied)
+	assert.Equal(t, BillingSourceWallet, info.BillingSource)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", info.UserId).Update("quota", 0).Error)
+	_, denied = NewBillingSession(c, info, 1)
+	require.NotNil(t, denied)
+	assert.Equal(t, relaytypes.ErrorCodeInsufficientUserQuota, denied.GetErrorCode())
 }

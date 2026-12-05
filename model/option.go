@@ -34,6 +34,9 @@ func InitOptionMap() {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = make(map[string]string)
 
+	common.OptionMap["DefaultUserMaxConcurrency"] = "0"
+	setting.DefaultUserMaxConcurrency.Store(0)
+	common.OptionMap["DepartmentOptions"] = setting.DefaultDepartmentOptions
 	// 添加原有的系统配置
 	common.OptionMap["FileUploadPermission"] = strconv.Itoa(common.FileUploadPermission)
 	common.OptionMap["FileDownloadPermission"] = strconv.Itoa(common.FileDownloadPermission)
@@ -237,6 +240,12 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == "DefaultUserMaxConcurrency" {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 0 {
+			return common.NewMessage("Invalid parameters")
+		}
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -289,6 +298,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == "DefaultUserMaxConcurrency" || key == "DepartmentOptions" {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -333,7 +345,16 @@ func UpdateOptionsBulk(values map[string]string) error {
 			return err
 		}
 	}
+	if value, ok := values["DepartmentOptions"]; ok {
+		normalized, err := setting.NormalizeDepartmentOptions(value)
+		if err != nil {
+			return common.NewMessage("Invalid parameters")
+		}
+		values = maps.Clone(values)
+		values["DepartmentOptions"] = normalized
+	}
 	for key, value := range values {
+
 		if err := validateOptionValue(key, value); err != nil {
 			return err
 		}
@@ -512,6 +533,12 @@ func updateOptionMap(key string, value string) (err error) {
 		common.EmailDomainWhitelist = strings.Split(value, ",")
 	case "SMTPServer":
 		common.SMTPServer = value
+	case "DefaultUserMaxConcurrency":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 0 {
+			return common.NewMessage("Invalid parameters")
+		}
+		setting.DefaultUserMaxConcurrency.Store(int64(limit))
 	case "SMTPPort":
 		intValue, _ := strconv.Atoi(value)
 		common.SMTPPort = intValue

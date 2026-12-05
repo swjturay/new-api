@@ -129,6 +129,17 @@ func TryUserAuth() func(c *gin.Context) {
 	}
 }
 
+func InsightsReadAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		user, err := model.GetUserCache(c.GetInt("id"))
+		if err != nil || user.Status != common.UserStatusEnabled || (user.Role < common.RoleAdminUser && !user.InsightsAccess) {
+			abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+			return
+		}
+		c.Next()
+	}
+}
+
 func UserAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		authHelper(c, common.RoleCommonUser)

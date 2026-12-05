@@ -103,6 +103,9 @@ func vendorAPIError(c *gin.Context, err error) {
 	if errors.As(err, &references) {
 		status = http.StatusConflict
 		payload["code"] = "VENDOR_REFERENCED"
+		if references.PlanReferences {
+			payload["code"] = "VENDOR_PLAN_REFERENCED"
+		}
 		payload["reference_counts"] = references.Counts
 	}
 	c.JSON(status, payload)

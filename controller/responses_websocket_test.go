@@ -1430,3 +1430,25 @@ func TestResponsesWebSocketPreRoutingRejectionsFollowHealthClassification(t *tes
 		})
 	}
 }
+
+func TestResponsesWSTurnConcurrency(t *testing.T) {
+	user, token := setupResponsesWSRequestTest(t)
+	require.NoError(t, model.DB.Model(user).Update("max_concurrency", 1).Error)
+	first, _ := newResponsesWSTestRunner(t, token)
+	second, _ := newResponsesWSTestRunner(t, token)
+	request := func() *http.Request { return httptest.NewRequest(http.MethodPost, "/v1/responses", nil) }
+	handler := func(*gin.Context) *types.NewAPIError { return nil }
+	failed := types.NewErrorWithStatusCode(errors.New("turn failed"), types.ErrorCodeInvalidRequest, 400)
+	assert.Same(t, failed, first(request(), "active", func(*gin.Context) *types.NewAPIError {
+		limited := second(request(), "overlap", func(*gin.Context) *types.NewAPIError { t.Fatal("overlapping turn reached relay"); return nil })
+		require.NotNil(t, limited)
+		assert.Equal(t, 429, limited.StatusCode)
+		assert.True(t, types.IsSkipRetryError(limited))
+		assert.False(t, types.IsRecordErrorLog(limited))
+		assert.Equal(t, "user_concurrency_limit_exceeded", string(limited.GetErrorCode()))
+		assert.Equal(t, "rate_limit_error", limited.ToOpenAIError().Type)
+		return failed
+	}))
+	require.Nil(t, second(request(), "after-error", handler))
+	require.Nil(t, first(request(), "after-success", handler))
+}

@@ -61,6 +61,11 @@ export function vendorErrorMessage(error: unknown): string {
   if (payload?.code === 'VENDOR_CONFLICT') {
     return t('Vendor data changed. Preview again before applying.')
   }
+  if (payload?.code === 'VENDOR_PLAN_REFERENCED') {
+    return t(
+      'Update the subscription plans that use these vendors before deleting them.'
+    )
+  }
   if (payload?.code === 'VENDOR_REFERENCED') {
     const count = Object.values(payload.reference_counts ?? {}).reduce(
       (sum, value) => sum + value,

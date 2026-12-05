@@ -244,3 +244,18 @@ func TestUserAuthVersionFenceAndCommittedFloorAreMonotonic(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "5", committed)
 }
+
+func TestQuotaDeltaInvalidatesStaleSchema(t *testing.T) {
+	server := useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 75)
+	t.Cleanup(func() { assert.NoError(t, DB.Unscoped().Delete(&user).Error) })
+	require.NoError(t, populateUserCache(user))
+	key := getUserCacheKey(user.Id)
+	server.HSet(key, "CacheSchema", "2", "Quota", "85")
+	require.NoError(t, cacheIncrUserQuota(user.Id, -10))
+	require.False(t, server.Exists(key))
+	balance, err := GetUserQuota(user.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, 75, balance)
+	assert.Equal(t, "75", server.HGet(key, "Quota"))
+}

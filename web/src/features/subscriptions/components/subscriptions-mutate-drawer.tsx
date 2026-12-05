@@ -31,6 +31,7 @@ import {
   sideDrawerHeaderClassName,
   sideDrawerSwitchItemClassName,
 } from '@/components/drawer-layout'
+import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
@@ -81,6 +82,7 @@ import {
   formValuesToPlanPayload,
   type PlanFormValues,
 } from '../lib'
+import { usePlanVendors } from '../lib/use-plan-vendors'
 import type { PlanRecord } from '../types'
 import { useSubscriptions } from './subscriptions-provider'
 
@@ -96,6 +98,7 @@ export function SubscriptionsMutateDrawer({
   currentRow,
 }: Props) {
   const { t } = useTranslation()
+  const { data: vendors } = usePlanVendors(open)
   const isEdit = !!currentRow?.plan?.id
   const { triggerRefresh } = useSubscriptions()
   const { meta: currencyMeta } = getCurrencyDisplay()
@@ -331,6 +334,30 @@ export function SubscriptionsMutateDrawer({
                 )}
               />
 
+              <FormField
+                control={form.control}
+                name='vendor_ids'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Applicable Vendors')}</FormLabel>
+                    <FormControl>
+                      <MultiSelect
+                        options={(vendors ?? []).map((v) => ({
+                          value: String(v.id),
+                          label: v.name,
+                        }))}
+                        selected={field.value.map(String)}
+                        onChange={(ids) => field.onChange(ids.map(Number))}
+                        placeholder={t('All Vendors')}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Leave empty to allow all vendors.')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
                 <FormField
                   control={form.control}

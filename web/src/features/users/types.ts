@@ -58,6 +58,9 @@ export const userSchema = z.object({
   updated_at: z.number().optional(),
   last_login_at: z.number().optional(),
   DeletedAt: z.any().nullable().optional(),
+  department: z.string().optional(),
+  insights_access: z.boolean().optional(),
+  max_concurrency: z.number().optional(),
   remark: z.string().optional(),
   admin_permissions: z
     .record(z.string(), z.record(z.string(), z.boolean()))
@@ -89,6 +92,7 @@ export type UserSortBy =
 export type UserSortOrder = 'asc' | 'desc'
 
 export interface GetUsersParams {
+  department?: string
   p?: number
   page_size?: number
   sort_by?: UserSortBy
@@ -107,6 +111,7 @@ export interface GetUsersResponse {
 }
 
 export interface SearchUsersParams {
+  department?: string
   keyword?: string
   group?: string
   role?: string
@@ -118,6 +123,9 @@ export interface SearchUsersParams {
 }
 
 export interface UserFormData {
+  department?: string
+  insights_access?: boolean
+  max_concurrency?: number
   username: string
   display_name: string
   password?: string

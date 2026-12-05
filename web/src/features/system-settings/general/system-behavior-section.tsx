@@ -25,10 +25,13 @@ import {
   Form,
   FormControl,
   FormDescription,
+  FormMessage,
+  FormItem,
   FormField,
   FormLabel,
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 
 import {
   SettingsForm,
@@ -41,6 +44,15 @@ import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const behaviorSchema = z.object({
+  DepartmentOptions: z
+    .array(z.string())
+    .transform((names) => [
+      ...new Set(names.map((name) => name.trim()).filter(Boolean)),
+    ])
+    .refine(
+      (names) => names.every((name) => [...name].length <= 128),
+      'Use at most 128 characters per department.'
+    ),
   DefaultCollapseSidebar: z.boolean(),
   DemoSiteEnabled: z.boolean(),
   SelfUseModeEnabled: z.boolean(),
@@ -66,12 +78,18 @@ export function SystemBehaviorSection({
   useResetForm(form, defaultValues)
 
   const onSubmit = async (data: BehaviorFormValues) => {
-    const updates = Object.entries(data).filter(
-      ([key, value]) => value !== defaultValues[key as keyof BehaviorFormValues]
+    const updates = Object.entries(data).filter(([key, value]) =>
+      Array.isArray(value)
+        ? JSON.stringify(value) !==
+          JSON.stringify(defaultValues.DepartmentOptions)
+        : value !== defaultValues[key as keyof BehaviorFormValues]
     )
 
     for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value })
+      await updateOption.mutateAsync({
+        key,
+        value: Array.isArray(value) ? JSON.stringify(value) : value,
+      })
     }
   }
 
@@ -82,6 +100,29 @@ export function SystemBehaviorSection({
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
+          />
+          <FormField
+            control={form.control}
+            name='DepartmentOptions'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Department options')}</FormLabel>
+                <FormControl>
+                  <Textarea
+                    {...field}
+                    rows={5}
+                    value={field.value.join('\n')}
+                    onChange={(event) =>
+                      field.onChange(event.target.value.split('\n'))
+                    }
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t('Enter one department per line.')}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
           />
           <FormField
             control={form.control}

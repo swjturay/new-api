@@ -68,6 +68,10 @@ const isValidJSON = (value: string | undefined) => {
 
 const createRateLimitSchema = (t: (key: string) => string) =>
   z.object({
+    DefaultUserMaxConcurrency: z
+      .number(t('Enter a whole number'))
+      .int(t('Enter a whole number'))
+      .nonnegative(t('Value must be at least 0')),
     ModelRequestRateLimitEnabled: z.boolean(),
     ModelRequestRateLimitDurationMinutes: z.number().min(0),
     ModelRequestRateLimitCount: z.number().min(0).max(100000000),
@@ -110,7 +114,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
     )
 
     for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
+      await updateOption.mutateAsync({
+        key,
+        value:
+          key === 'DefaultUserMaxConcurrency' ? String(value) : (value ?? ''),
+      })
     }
   }
 
@@ -122,6 +130,29 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
             saveLabel='Save rate limits'
+          />
+          <FormField
+            control={form.control}
+            name='DefaultUserMaxConcurrency'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>
+                  {t('Default maximum concurrency per user')}
+                </FormLabel>
+                <FormControl>
+                  <Input
+                    {...field}
+                    value={Number.isNaN(field.value) ? '' : field.value}
+                    type='number'
+                    min={0}
+                    step={1}
+                    onChange={(e) => field.onChange(e.target.valueAsNumber)}
+                  />
+                </FormControl>
+                <FormDescription>{t('Use 0 for unlimited.')}</FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
           />
           <FormField
             control={form.control}

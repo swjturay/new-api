@@ -27,7 +27,7 @@ import { quotaUnitsToDollars } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 
 import { DEFAULT_GROUP } from '../constants'
-import { type UserFormData, type User } from '../types'
+import type { UserFormData, User } from '../types'
 
 // ============================================================================
 // Form Schema
@@ -40,6 +40,15 @@ export const userFormSchema = z.object({
   role: z.number().optional(),
   quota_dollars: z.number().min(0).optional(),
   group: z.string().optional(),
+  department: z
+    .string()
+    .trim()
+    .refine((name) => [...name].length <= 128, 'Use at most 128 characters.'),
+  insights_access: z.boolean(),
+  max_concurrency: z
+    .number('Enter a whole number')
+    .int('Enter a whole number')
+    .min(-1, 'Use 0 for the global default or -1 for unlimited.'),
   remark: z.string().optional(),
   admin_permissions: z
     .record(z.string(), z.record(z.string(), z.boolean()))
@@ -59,6 +68,9 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
   role: 1, // Default to common user
   quota_dollars: 0,
   group: DEFAULT_GROUP,
+  department: '',
+  insights_access: false,
+  max_concurrency: 0,
   remark: '',
   // Filled against the backend catalog at render time; see UsersMutateDrawer.
   admin_permissions: {},
@@ -77,6 +89,9 @@ export function transformFormDataToPayload(
   catalog?: PermissionCatalog
 ): UserFormData & { id?: number } {
   const payload: UserFormData & { id?: number } = {
+    department: data.department,
+    insights_access: data.insights_access,
+    max_concurrency: data.max_concurrency,
     username: data.username,
     display_name: data.display_name || data.username,
     password: data.password || undefined,
@@ -114,6 +129,9 @@ export function transformFormDataToPayload(
  */
 export function transformUserToFormDefaults(user: User): UserFormValues {
   return {
+    department: user.department ?? '',
+    insights_access: user.insights_access ?? false,
+    max_concurrency: user.max_concurrency ?? 0,
     username: user.username,
     display_name: user.display_name,
     password: '',

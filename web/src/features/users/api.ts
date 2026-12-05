@@ -59,6 +59,7 @@ export async function getUsers(
     params: {
       p,
       page_size,
+      department: params.department,
       sort_by,
       sort_order,
     },
@@ -85,6 +86,7 @@ export async function searchUsers(
   const queryParams = new URLSearchParams()
   queryParams.set('keyword', keyword)
   queryParams.set('group', group)
+  if (params.department) queryParams.set('department', params.department)
   if (role) queryParams.set('role', role)
   if (status) queryParams.set('status', status)
   queryParams.set('p', String(p))

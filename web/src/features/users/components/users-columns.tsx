@@ -26,6 +26,7 @@ import { GroupBadge } from '@/components/group-badge'
 import { LongText } from '@/components/long-text'
 import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
+import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Tooltip,
@@ -33,7 +34,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { getCurrencyDisplay } from '@/lib/currency'
-import { formatQuota } from '@/lib/format'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
@@ -193,6 +194,29 @@ export function useUsersColumns(): ColumnDef<User>[] {
         size: 180,
         minSize: 160,
         meta: { mobileOrder: 40 },
+      },
+      {
+        accessorKey: 'department',
+        header: t('Department'),
+        cell: ({ row }) => (
+          <div className='flex flex-wrap items-center gap-1'>
+            <span>{row.original.department || t('Not set')}</span>
+            {!!row.original.max_concurrency && (
+              <Badge variant='outline'>
+                {t('Maximum concurrency')} ·{' '}
+                {row.original.max_concurrency === -1
+                  ? t('Unlimited')
+                  : formatNumber(row.original.max_concurrency)}
+              </Badge>
+            )}
+            {row.original.insights_access && (
+              <Badge variant='secondary'>
+                {t('Read-only dashboard access')}
+              </Badge>
+            )}
+          </div>
+        ),
+        enableSorting: false,
       },
       {
         accessorKey: 'group',

@@ -54,6 +54,14 @@ afterEach(() => {
 
 async function renderUsers(initialEntry = '/users/') {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/option/') {
+      return {
+        data: {
+          success: true,
+          data: [{ key: 'DepartmentOptions', value: '["R&D"]' }],
+        },
+      }
+    }
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default', 'premium'] } }
     }
@@ -151,4 +159,25 @@ it('restores the user group filter from the page URL on load', async () => {
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+})
+
+it('passes the department filter to list and keyword search requests', async () => {
+  const { get } = await renderUsers()
+  await userEvent.click(screen.getByRole('button', { name: 'Department' }))
+  await userEvent.click(await screen.findByRole('option', { name: 'R&D' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith('/api/user/', {
+      params: { p: 1, page_size: 20, department: 'R&D' },
+    })
+  )
+  await userEvent.keyboard('{Escape}')
+  await userEvent.type(
+    screen.getByPlaceholderText('Filter by username, name or email...'),
+    'ali'
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/user/search?keyword=ali&group=&department=R%26D&p=1&page_size=20'
+    )
+  )
 })

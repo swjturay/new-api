@@ -26,6 +26,7 @@ import type { SubscriptionPlan, PlanPayload } from '../types'
 export function getPlanFormSchema(t: TFunction) {
   return z.object({
     title: z.string().min(1, t('Please enter plan title')),
+    vendor_ids: z.array(z.number().int().positive()),
     subtitle: z.string().optional(),
     price_amount: z.coerce.number().min(0, t('Please enter amount')),
     duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom']),
@@ -57,6 +58,7 @@ export type PlanFormValues = z.infer<ReturnType<typeof getPlanFormSchema>>
 
 export const PLAN_FORM_DEFAULTS: PlanFormValues = {
   title: '',
+  vendor_ids: [],
   subtitle: '',
   price_amount: 0,
   duration_unit: 'month',
@@ -80,6 +82,7 @@ export const PLAN_FORM_DEFAULTS: PlanFormValues = {
 export function planToFormValues(plan: SubscriptionPlan): PlanFormValues {
   return {
     title: plan.title || '',
+    vendor_ids: plan.vendor_ids ?? [],
     subtitle: plan.subtitle || '',
     price_amount: Number(plan.price_amount || 0),
     duration_unit: plan.duration_unit || 'month',

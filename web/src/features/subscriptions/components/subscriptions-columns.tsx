@@ -27,12 +27,15 @@ import { TableId } from '@/components/table-id'
 import { formatQuota } from '@/lib/format'
 
 import { formatDuration, formatResetPeriod } from '../lib'
+import { usePlanVendors } from '../lib/use-plan-vendors'
 import type { PlanRecord } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
+import { PlanVendorBadges } from './plan-vendor-badges'
 
 export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
   const { t } = useTranslation()
 
+  const { data: vendors } = usePlanVendors()
   return useMemo(
     (): ColumnDef<PlanRecord>[] => [
       {
@@ -175,6 +178,16 @@ export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
         size: 150,
       },
       {
+        id: 'vendor_ids',
+        header: t('Applicable Vendors'),
+        cell: ({ row }) => (
+          <PlanVendorBadges
+            ids={row.original.plan.vendor_ids}
+            vendors={vendors}
+          />
+        ),
+      },
+      {
         id: 'upgrade_group',
         header: t('Upgrade Group'),
         meta: { mobileHidden: true },
@@ -200,6 +213,6 @@ export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
         meta: { pinned: 'right' as const },
       },
     ],
-    [t]
+    [t, vendors]
   )
 }

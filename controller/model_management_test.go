@@ -1089,6 +1089,7 @@ func TestVendorManagementDatabaseMatrix(t *testing.T) {
 				t.Skip("set " + dialect.env)
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
 
 			t.Run("pricing_reads_keep_default_brands_without_writing_vendors", func(t *testing.T) {
 				channel := model.Channel{Name: "Vendor fixture", Type: 1, Status: common.ChannelStatusEnabled}
@@ -1106,7 +1107,13 @@ func TestVendorManagementDatabaseMatrix(t *testing.T) {
 				assert.Zero(t, count)
 				saved := model.Vendor{Name: "Google", Icon: "Gemini.Color"}
 				require.NoError(t, saved.Insert())
-				assert.Equal(t, saved.Id, model.GetVendors()[0].ID)
+				require.Equal(t, saved.Id, model.GetPricing()[0].VendorID)
+				for range 2 {
+					id, err := model.ResolveModelVendorID("gemini-vendor-fixture")
+					require.NoError(t, err)
+					assert.Equal(t, saved.Id, id)
+					model.InvalidatePricingCache()
+				}
 				require.NoError(t, saved.Delete())
 				assert.Equal(t, vendors[0].ID, model.GetVendors()[0].ID)
 				require.NoError(t, db.Model(&model.Vendor{}).Count(&count).Error)
@@ -1225,6 +1232,15 @@ func TestVendorManagementDatabaseMatrix(t *testing.T) {
 				after.VendorID = -1001
 				assert.Error(t, after.Update(), "display-only vendors cannot become stored references")
 
+				plan := model.SubscriptionPlan{Title: "owned", VendorIDs: model.VendorIDs{target.Id, source.Id}}
+				require.NoError(t, db.Create(&plan).Error)
+				require.ErrorContains(t, target.Delete(), "subscription plans")
+				recorder = modelManagementRequest(t, PreviewVendorOperation, http.MethodPost, "/api/vendors/operations/preview", model.VendorOperation{Action: "delete", VendorIDs: []int{target.Id}}, &response)
+				require.Equal(t, http.StatusConflict, recorder.Code)
+				assert.Equal(t, "VENDOR_PLAN_REFERENCED", response.Code)
+				cached, err := model.GetSubscriptionPlanById(plan.Id)
+				require.NoError(t, err)
+				require.Equal(t, plan.VendorIDs, cached.VendorIDs)
 				merge := model.VendorOperation{Action: "merge", VendorIDs: []int{source.Id}, TargetVendorID: target.Id}
 				preview, err = model.PreviewVendorOperation(merge)
 				require.NoError(t, err)
@@ -1240,12 +1256,18 @@ func TestVendorManagementDatabaseMatrix(t *testing.T) {
 				after = model.Model{}
 				require.NoError(t, db.First(&after, rule.Id).Error)
 				assert.Equal(t, source.Id, after.VendorID, "ownership updates roll back when deletion fails")
+				var stored model.SubscriptionPlan
+				require.NoError(t, db.First(&stored, plan.Id).Error)
+				assert.Equal(t, plan.VendorIDs, stored.VendorIDs)
 				_, err = model.GetVendorByID(source.Id)
 				require.NoError(t, err)
 				_, err = model.ApplyVendorOperation(merge)
 				require.NoError(t, err)
 				_, err = model.GetVendorByID(source.Id)
 				assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				cached, err = model.GetSubscriptionPlanById(plan.Id)
+				require.NoError(t, err)
+				assert.Equal(t, model.VendorIDs{target.Id}, cached.VendorIDs)
 				retained, err := model.GetVendorByID(target.Id)
 				require.NoError(t, err)
 				assert.Equal(t, target.Description, retained.Description)

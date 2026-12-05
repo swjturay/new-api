@@ -45,12 +45,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import {
   getPublicPlans,
   getSelfSubscriptionFull,
   updateBillingPreference,
 } from '@/features/subscriptions/api'
 import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/dialogs/subscription-purchase-dialog'
+import { PlanVendorBadges } from '@/features/subscriptions/components/plan-vendor-badges'
 import { formatDuration, formatResetPeriod } from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
@@ -103,6 +105,9 @@ export function SubscriptionPlansCard({
   const { t } = useTranslation()
 
   const [plans, setPlans] = useState<PlanRecord[]>([])
+  const { vendors } = usePricingData(
+    plans.some(({ plan }) => plan.vendor_ids?.length)
+  )
   const [activeSubscriptions, setActiveSubscriptions] = useState<
     UserSubscriptionRecord[]
   >([])
@@ -212,11 +217,11 @@ export function SubscriptionPlansCard({
     onAvailabilityChange?.(isAvailable)
   }, [isAvailable, onAvailabilityChange])
 
-  const planTitleMap = useMemo(() => {
-    const map = new Map<number, string>()
+  const planMap = useMemo(() => {
+    const map = new Map<number, PlanRecord['plan']>()
     for (const p of plans) {
       if (p?.plan?.id) {
-        map.set(p.plan.id, p.plan.title || '')
+        map.set(p.plan.id, p.plan)
       }
     }
     return map
@@ -404,8 +409,7 @@ export function SubscriptionPlansCard({
                   const usedAmount = Number(subscription?.amount_used || 0)
                   const remainAmount =
                     totalAmount > 0 ? Math.max(0, totalAmount - usedAmount) : 0
-                  const planTitle =
-                    planTitleMap.get(subscription?.plan_id) || ''
+                  const plan = planMap.get(subscription?.plan_id)
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
                   const now = Date.now() / 1000
@@ -454,8 +458,8 @@ export function SubscriptionPlansCard({
                       <div className='flex items-center justify-between'>
                         <div className='flex items-center gap-2'>
                           <span className='font-medium'>
-                            {planTitle
-                              ? `${planTitle} · ${t('Subscription')} #${subscription?.id}`
+                            {plan?.title
+                              ? `${plan.title} · ${t('Subscription')} #${subscription?.id}`
                               : `${t('Subscription')} #${subscription?.id}`}
                           </span>
                           {statusBadge}
@@ -468,6 +472,12 @@ export function SubscriptionPlansCard({
                           </span>
                         )}
                       </div>
+                      {plan && (
+                        <PlanVendorBadges
+                          ids={plan.vendor_ids}
+                          vendors={vendors}
+                        />
+                      )}
                       <div className='text-muted-foreground mt-1.5'>
                         {endTimeLabel}{' '}
                         {new Date(
@@ -561,6 +571,10 @@ export function SubscriptionPlansCard({
                         <h4 className='truncate font-semibold'>
                           {plan.title || t('Subscription Plans')}
                         </h4>
+                        <PlanVendorBadges
+                          ids={plan.vendor_ids}
+                          vendors={vendors}
+                        />
                         {plan.subtitle && (
                           <p className='text-muted-foreground truncate text-xs'>
                             {plan.subtitle}
@@ -635,6 +649,7 @@ export function SubscriptionPlansCard({
       </TitledCard>
 
       <SubscriptionPurchaseDialog
+        vendors={vendors}
         open={purchaseOpen}
         onOpenChange={(open) => {
           setPurchaseOpen(open)
