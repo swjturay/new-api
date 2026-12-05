@@ -88,11 +88,26 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
 	if err.GetErrorCode() == ErrorCodePreOutputOverload {
 		channelCooldowns.Set(channelError.ChannelId, true)
-	} else if ShouldDisableChannel(err) && channelError.AutoBan {
-		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
-		gopool.Go(func() {
-			DisableChannel(channelError, reason)
-		})
+	} else if channelError.AutoBan {
+		upstream, _ := err.RelayError.(types.OpenAIError)
+		disable := ShouldDisableChannel(err)
+		code := string(err.GetErrorCode())
+		message := upstream.Message
+		if message == "" {
+			message = err.Error()
+		}
+		checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
+		if checkCPR || disable {
+			reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
+			gopool.Go(func() {
+				if checkCPR && refreshCPRAfterQuotaError(channelError.ChannelId, code, upstream.Type, message) {
+					return
+				}
+				if disable {
+					DisableChannel(channelError, reason)
+				}
+			})
+		}
 	}
 
 	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)

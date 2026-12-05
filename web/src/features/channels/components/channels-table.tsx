@@ -52,7 +52,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getChannels, searchChannels, getGroups } from '../api'
+import { getChannels, searchChannels, getGroups, getCPRStatus } from '../api'
 import {
   DEFAULT_PAGE_SIZE,
   CHANNEL_STATUS,
@@ -67,6 +67,7 @@ import {
   isTagAggregateRow,
   getChannelTypeLabel,
 } from '../lib'
+import { matchesCPRFilter, type CPRFilter } from '../lib/cpr-telemetry'
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
 import { ChannelPriorityContext } from './channel-priority-context'
@@ -79,8 +80,10 @@ import { ChannelPriorityDropHint } from './channel-priority-drop-hint'
 import { ChannelTypeLogo } from './channel-type-badge'
 import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
+import { CPROverview } from './cpr-overview'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 
+const emptyChannels: Channel[] = []
 const route = getRouteApi('/_authenticated/channels/')
 const CHANNELS_COLUMN_VISIBILITY_STORAGE_KEY = 'channels:column-visibility'
 const CHANNELS_COLUMN_SIZING_STORAGE_KEY = 'channels:column-sizing'
@@ -307,16 +310,30 @@ export function ChannelsTable() {
     placeholderData: (previousData) => previousData,
   })
 
+  const { data: cprStatus } = useQuery({
+    queryKey: channelsQueryKeys.cprStatus(),
+    queryFn: getCPRStatus,
+  })
+  const pageChannels = data?.data?.items ?? emptyChannels
+  const hasCPR = pageChannels.some((channel) => channel.cpr_telemetry)
+  const showCPR = hasCPR || cprStatus?.configured === true
+  const [selectedCPRFilter, setCPRFilter] = useState<CPRFilter | null>(null)
+  const cprFilter = showCPR ? selectedCPRFilter : null
+
   // Apply tag aggregation if tag mode is enabled
   const channels = useMemo(() => {
-    const rawChannels = data?.data?.items || []
+    const rawChannels = cprFilter
+      ? pageChannels.filter((channel) =>
+          matchesCPRFilter(channel.cpr_telemetry, cprFilter)
+        )
+      : pageChannels
 
     if (enableTagMode && rawChannels.length > 0) {
       return aggregateChannelsByTag(rawChannels)
     }
 
     return rawChannels
-  }, [data, enableTagMode])
+  }, [pageChannels, enableTagMode, cprFilter])
 
   const totalCount = data?.data?.total || 0
   const typeCounts = data?.data?.type_counts
@@ -331,6 +348,7 @@ export function ChannelsTable() {
   const sortDesc = sorting[0]?.desc ?? true
   const [reorderEnabled, setReorderEnabled] = useState(false)
   const canReorder =
+    !cprFilter &&
     sortField === 'priority' &&
     !enableTagMode &&
     hasPermission(user, 'channel', 'write')
@@ -378,7 +396,10 @@ export function ChannelsTable() {
   )
 
   // Reuse the same handle cell in the table and channel cards.
-  const baseColumns = useChannelsColumns({ enableSelection: batchMode })
+  const baseColumns = useChannelsColumns({
+    enableSelection: batchMode,
+    showCPR: hasCPR,
+  })
   const columns = useMemo<ColumnDef<Channel>[]>(
     () =>
       reorderActive
@@ -502,7 +523,8 @@ export function ChannelsTable() {
 
   return (
     <ChannelPriorityContext.Provider value={dragControls}>
-      {priorityActionContainer &&
+      {!cprFilter &&
+        priorityActionContainer &&
         createPortal(
           <ChannelPriorityModeToggle
             active={reorderActive}
@@ -522,17 +544,28 @@ export function ChannelsTable() {
         role='region'
         aria-label={t('Channels')}
         {...drag.rootEvents}
-        className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
+        className='relative flex h-full min-h-0 flex-col data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
       >
+        {showCPR && (
+          <CPROverview
+            channels={pageChannels}
+            filter={cprFilter}
+            onChange={setCPRFilter}
+          />
+        )}
         <DataTablePage
           table={table}
           columns={columns}
           isLoading={isLoading}
           isFetching={isFetching}
           emptyTitle={t('No Channels Found')}
-          emptyDescription={t(
-            'No channels available. Create your first channel to get started.'
-          )}
+          emptyDescription={
+            cprFilter
+              ? t('No matching CPR channels on this page')
+              : t(
+                  'No channels available. Create your first channel to get started.'
+                )
+          }
           skeletonKeyPrefix='channel-skeleton'
           enableCardView
           viewMode={viewMode}

@@ -645,6 +645,7 @@ export function aggregateChannelsByTag(
       // Create tag aggregate row
       const tagRow = {
         ...channel,
+        cpr_telemetry: undefined,
         key: tag,
         id: tag as unknown as number,
         tag,

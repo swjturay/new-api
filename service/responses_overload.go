@@ -25,7 +25,7 @@ func IsUpstreamOverload(upstream types.OpenAIError, status int) bool {
 		switch strings.ToLower(kind) {
 		case "server_is_overloaded", "slow_down", "overloaded_error", "service_unavailable_error":
 			return true
-		case "insufficient_quota", "context_length_exceeded", "invalid_request_error":
+		case "quota_exhausted", "usage_limit_reached", "insufficient_quota", "context_length_exceeded", "invalid_request_error":
 			return false
 		}
 	}

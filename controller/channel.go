@@ -72,6 +72,7 @@ func parseStatusFilter(statusParam string) int {
 
 func clearChannelInfo(channel *model.Channel) {
 	channel.BalanceDetail = channel.GetBalanceDetail()
+	channel.CPRTelemetry = channel.GetCPRTelemetry()
 	if channel.ChannelInfo.IsMultiKey {
 		channel.ChannelInfo.MultiKeyDisabledReason = nil
 		channel.ChannelInfo.MultiKeyDisabledTime = nil
@@ -859,6 +860,10 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
+	if err := addChannelRequest.Channel.KeepStoredCPRTelemetry(nil); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
 	keys := make([]string, 0)
 	inputIndices := make([]int, 0)
@@ -1440,6 +1445,8 @@ func UpdateChannel(c *gin.Context) {
 		}
 		keyAfter = stored.Key
 	}
+	// The locked update has already handled the submitted key.
+	channel.Key = ""
 	err = channel.Update()
 	if err != nil {
 		common.ApiError(c, err)

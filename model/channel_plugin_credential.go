@@ -58,6 +58,7 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 	// changes runs update on channel and returns the columns it changed.
 	changes := func() (map[string]any, error) {
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
+		wasMultiKey := channel.ChannelInfo.IsMultiKey
 		info, err := common.Marshal(channel.ChannelInfo)
 		if err != nil {
 			return nil, err
@@ -67,6 +68,11 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 		}
 		channel.Keys = nil
 		updates := map[string]any{}
+		if channel.Key != key || !wasMultiKey && channel.ChannelInfo.IsMultiKey {
+			if err := channel.clearCPRTelemetry(); err != nil {
+				return nil, err
+			}
+		}
 		if channel.Key != key {
 			updates["key"], keyChanged = channel.Key, true
 		}
@@ -171,9 +177,14 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 		if target == nil {
 			return gorm.ErrRecordNotFound
 		}
-		status := target.Status
+		key, status, wasMultiKey := target.Key, target.Status, target.ChannelInfo.IsMultiKey
 		if err := update(target, others); err != nil {
 			return err
+		}
+		if target.Key != key || !wasMultiKey && target.ChannelInfo.IsMultiKey {
+			if err := target.clearCPRTelemetry(); err != nil {
+				return err
+			}
 		}
 		statusChanged, enabled = target.Status != status, target.Status == common.ChannelStatusEnabled
 		target.Keys = nil
@@ -260,6 +271,7 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 			return err
 		}
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
+		wasMultiKey := channel.ChannelInfo.IsMultiKey
 		info, err := common.Marshal(channel.ChannelInfo)
 		if err != nil {
 			return err
@@ -269,6 +281,11 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		}
 		channel.Keys = nil
 		updates := map[string]any{}
+		if channel.Key != key || !wasMultiKey && channel.ChannelInfo.IsMultiKey {
+			if err := channel.clearCPRTelemetry(); err != nil {
+				return err
+			}
+		}
 		if channel.Key != key {
 			updates["key"], keyChanged = channel.Key, true
 		}

@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -337,5 +339,137 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 			}
 			assert.Equal(t, wantHealth, events[1].Health, "the logged health matches the disable decision")
 		})
+	}
+}
+
+type cprTransport func(*http.Request) (*http.Response, error)
+
+func (transport cprTransport) RoundTrip(r *http.Request) (*http.Response, error) { return transport(r) }
+
+func TestCPRQuotaRefreshRequiresConfirmedChannel(t *testing.T) {
+	db := useProviderPluginDatabase(t)
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.Log{})) })
+	url := "https://cpr.test"
+	ch := model.Channel{Key: "client-one", BaseURL: &url}
+	other := model.Channel{Key: "client-two", BaseURL: &url}
+	require.NoError(t, db.Create(&ch).Error)
+	require.NoError(t, db.Create(&other).Error)
+	previous := cpr
+	t.Cleanup(func() { cpr = previous })
+	s := &cprSync{base: url, key: "admin-fixture", status: CPRStatus{Configured: true, AutoLinkage: true}}
+	cpr = s
+	var fail bool
+	var block chan struct{}
+	var entered chan struct{}
+	s.client = &http.Client{Transport: cprTransport(func(req *http.Request) (*http.Response, error) {
+		if fail {
+			return nil, errors.New("unreachable")
+		}
+		body := `{"code":200,"data":{"items":[]}}`
+		switch req.URL.Path {
+		case "/api/admin/client-keys":
+			if block != nil {
+				close(entered)
+				select {
+				case <-block:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			body = `{"code":200,"data":{"items":[{"prefix":"client-","groups":[{"id":"g"}]}]}}`
+		case "/api/admin/accounts":
+			body = `{"code":200,"data":{"items":[{"id":"account","enabled":true,"status":"normal","groups":[{"id":"g"}]}]}}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	refresh := func(code, message string) bool { return refreshCPRAfterQuotaError(ch.Id, code, "", message) }
+	require.True(t, refresh("account_pool_quota_exhausted", ""))
+	require.True(t, refresh("", "No eligible GATEWAY account has quota available"))
+	require.False(t, refresh("", "unrelated rate limit"))
+	fail = true
+	require.False(t, refresh("quota_exhausted", ""))
+	fail = false
+	require.NoError(t, db.Model(&ch).Update("base_url", "https://elsewhere.test").Error)
+	require.False(t, refresh("insufficient_quota", ""))
+	require.NoError(t, db.Model(&ch).Update("base_url", url).Error)
+	require.NoError(t, db.Model(&ch).Update("channel_info", model.ChannelInfo{IsMultiKey: true}).Error)
+	require.False(t, refresh("usage_limit_reached", ""))
+	require.NoError(t, db.Model(&ch).Update("channel_info", model.ChannelInfo{}).Error)
+	require.NoError(t, db.Model(&ch).Update("key", "unmapped").Error)
+	require.False(t, refresh("quota_exhausted", ""))
+	require.NoError(t, db.Model(&ch).Update("key", "client-one").Error)
+	s.status.AutoLinkage = false
+	require.False(t, refresh("quota_exhausted", ""))
+	s.status.AutoLinkage = true
+	entered, block = make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() { _, err := SyncCPRTelemetry(ctx, other.Id); done <- err }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("targeted sync ended early: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	confirmed := refresh("quota_exhausted", "")
+	close(block)
+	require.NoError(t, <-done)
+	assert.False(t, confirmed)
+}
+
+func TestCPRStatusUsesLockedRowAndUpdatesRouting(t *testing.T) {
+	db := useNodeSync(t)
+	common.MemoryCacheEnabled = true
+	ch := model.Channel{Key: "status-fixture", Group: "default", Models: "test", OtherInfo: `{"cpr_telemetry":{"account_id":"acct","status":"error","synced_at":123}}`}
+	require.NoError(t, ch.Insert())
+	model.InitChannelCache()
+	ch.CPRTelemetry = ch.GetCPRTelemetry()
+	// The snapshot claims the channel is already disabled and opted out.
+	// Both values have since changed on the node that owns the DB row.
+	ch.Status, ch.AutoBan = common.ChannelStatusAutoDisabled, new(0)
+	changed, err := model.UpdateCPRChannelStatus(&ch, common.ChannelStatusAutoDisabled, "CPR account error")
+	require.NoError(t, err)
+	require.True(t, changed)
+	selected, err := model.GetRandomSatisfiedChannel("default", "test", 0, nil)
+	require.NoError(t, err)
+	assert.Nil(t, selected)
+
+	ch.Status = common.ChannelStatusEnabled
+	ch.CPRTelemetry.Status = "normal"
+	written, err := model.UpdateChannelCPRTelemetry(t.Context(), &ch, ch.CPRTelemetry)
+	require.NoError(t, err)
+	require.True(t, written)
+	changed, err = model.UpdateCPRChannelStatus(&ch, common.ChannelStatusEnabled, "CPR account recovered")
+	require.NoError(t, err)
+	require.True(t, changed)
+	selected, err = model.GetRandomSatisfiedChannel("default", "test", 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	assert.Equal(t, ch.Id, selected.Id)
+	staleKey, staleURL := ch, ch
+	staleKey.Key = "previous-key"
+	staleURL.BaseURL = new("https://previous.test")
+	for _, stale := range []*model.Channel{&staleKey, &staleURL} {
+		changed, err := model.UpdateCPRChannelStatus(stale, common.ChannelStatusAutoDisabled, "stale")
+		require.NoError(t, err)
+		assert.False(t, changed)
+	}
+
+	for _, tc := range []struct{ status, autoBan, target int }{
+		{common.ChannelStatusManuallyDisabled, 1, common.ChannelStatusEnabled},
+		{common.ChannelStatusManuallyDisabled, 1, common.ChannelStatusAutoDisabled},
+		{common.ChannelStatusEnabled, 0, common.ChannelStatusAutoDisabled},
+		{common.ChannelStatusAutoDisabled, 0, common.ChannelStatusEnabled},
+	} {
+		require.NoError(t, db.Model(&ch).Updates(map[string]any{"status": tc.status, "auto_ban": tc.autoBan}).Error)
+		changed, err := model.UpdateCPRChannelStatus(&ch, tc.target, "stale")
+		require.NoError(t, err)
+		assert.False(t, changed)
+		stored, err := model.GetChannelById(ch.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, stored.Status)
 	}
 }

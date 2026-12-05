@@ -51,6 +51,7 @@ import type { ChannelTestResponse, CopyChannelParams } from '../types'
 
 export const channelsQueryKeys = {
   all: ['channels'] as const,
+  cprStatus: () => [...channelsQueryKeys.all, 'cpr-status'] as const,
   defaultBaseURLs: () =>
     [...channelsQueryKeys.all, 'default_base_urls'] as const,
   lists: () => [...channelsQueryKeys.all, 'list'] as const,

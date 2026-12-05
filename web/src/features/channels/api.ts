@@ -38,6 +38,8 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelBalanceDetail,
+  ChannelCPRTelemetry,
   ChannelOpsResponse,
   ChannelTestResponse,
   CopyChannelParams,
@@ -60,6 +62,48 @@ const channelActionConfig = (
   skipBusinessError: true,
   skipErrorHandler: true,
 })
+
+type CPRResponse<T> = { success: boolean; data: T }
+
+export async function getCPRStatus() {
+  const response = await api.get<
+    CPRResponse<{
+      configured: boolean
+      auto_linkage: boolean
+      interval_seconds: number
+      last_synced_at: number
+      last_error: string
+    }>
+  >('/api/channel/cpr/status')
+  return requireServerSuccess(response.data).data
+}
+
+export async function syncAllCPRChannels() {
+  const response = await api.post<
+    CPRResponse<{
+      enabled: boolean
+      synced: number
+      auto_disabled: number
+      auto_enabled: number
+      unmatched: number
+      synced_at: number
+      errors?: string[]
+    }>
+  >('/api/channel/cpr/sync')
+  return requireServerSuccess(response.data).data
+}
+
+export async function syncCPRChannel(id: number) {
+  const response = await api.post<
+    CPRResponse<{
+      channel_id: number
+      status: number
+      cpr_telemetry: ChannelCPRTelemetry
+      balance_detail?: ChannelBalanceDetail
+    }>
+  >(`/api/channel/${id}/cpr/sync`)
+  return requireServerSuccess(response.data).data
+}
 
 export async function getChannelPriorityOrder(): Promise<PriorityOrder> {
   const response = await api.get<{ success: boolean; data: PriorityOrder }>(

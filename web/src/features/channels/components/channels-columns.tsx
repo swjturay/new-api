@@ -99,6 +99,7 @@ import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { useChannels } from './channels-provider'
+import { CPRTelemetryCell } from './cpr-telemetry-cell'
 import { DataTableRowActions } from './data-table-row-actions'
 import { DataTableTagRowActions } from './data-table-tag-row-actions'
 import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
@@ -671,11 +672,13 @@ export function BalanceCell({ channel }: { channel: Channel }) {
  */
 export function useChannelsColumns(
   options: {
+    showCPR?: boolean
     enableSelection?: boolean
   } = {}
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
+  const showCPR = options.showCPR
   const enableSelection = options.enableSelection ?? true
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // The column definitions only depend on the translation function, the active
@@ -1223,6 +1226,23 @@ export function useChannelsColumns(
         enableSorting: false,
       },
 
+      ...(showCPR
+        ? [
+            {
+              id: 'cpr',
+              header: t('CPR Status'),
+              size: 230,
+              enableSorting: false,
+              cell: ({ row }) => (
+                <CPRTelemetryCell
+                  channel={row.original}
+                  sensitiveVisible={sensitiveVisible}
+                />
+              ),
+            } satisfies ColumnDef<Channel>,
+          ]
+        : []),
+
       // Balance column (Used/Remaining)
       {
         accessorKey: 'balance',
@@ -1319,6 +1339,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible]
+    [enableSelection, showCPR, t, locale, sensitiveVisible]
   )
 }

@@ -61,7 +61,8 @@ type Channel struct {
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
 
 	// cache info
-	Keys []string `json:"-" gorm:"-"`
+	Keys         []string             `json:"-" gorm:"-"`
+	CPRTelemetry *ChannelCPRTelemetry `json:"cpr_telemetry,omitempty" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
@@ -339,6 +340,28 @@ func (channel *Channel) GetGroups() []string {
 	return groups
 }
 
+// rawOtherInfo keeps unrelated members intact when updating individual fields.
+func (channel *Channel) rawOtherInfo() (map[string]common.RawMessage, error) {
+	var info map[string]common.RawMessage
+	if channel.OtherInfo != "" {
+		if err := common.UnmarshalJsonStr(channel.OtherInfo, &info); err != nil {
+			return nil, err
+		}
+	}
+	if info == nil {
+		info = make(map[string]common.RawMessage)
+	}
+	return info, nil
+}
+
+func (channel *Channel) setRawOtherInfo(info map[string]common.RawMessage) error {
+	data, err := common.Marshal(info)
+	if err == nil {
+		channel.OtherInfo = string(data)
+	}
+	return err
+}
+
 func (channel *Channel) GetOtherInfo() map[string]any {
 	otherInfo := make(map[string]any)
 	if channel.OtherInfo != "" {
@@ -399,9 +422,13 @@ func UpdateChannelOtherInfo(channelID int, update func(channel *Channel) (map[st
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	return updateChannelOtherInfo(DB, channelID, update)
+}
+
+func updateChannelOtherInfo(db *gorm.DB, channelID int, update func(channel *Channel) (map[string]any, error)) (written bool, err error) {
 	for range channelOtherInfoAttempts {
 		var channel Channel
-		if err := DB.First(&channel, "id = ?", channelID).Error; err != nil {
+		if err := db.First(&channel, "id = ?", channelID).Error; err != nil {
 			return false, err
 		}
 		read := channel.OtherInfo
@@ -410,7 +437,7 @@ func UpdateChannelOtherInfo(channelID int, update func(channel *Channel) (map[st
 			return false, err
 		}
 		updates["other_info"] = channel.OtherInfo
-		query := DB.Model(&Channel{}).Where("id = ?", channelID)
+		query := db.Model(&Channel{}).Where("id = ?", channelID)
 		if read == "" {
 			query = query.Where("(other_info IS NULL OR other_info = ?)", "")
 		} else {
@@ -427,7 +454,7 @@ func UpdateChannelOtherInfo(channelID int, update func(channel *Channel) (map[st
 		// read, the row matched and already held every value written.
 		if common.UsingMainDatabase(common.DatabaseTypeMySQL) && channel.OtherInfo == read {
 			var stored Channel
-			if err := DB.Select("other_info").First(&stored, "id = ?", channelID).Error; err != nil {
+			if err := db.Select("other_info").First(&stored, "id = ?", channelID).Error; err != nil {
 				return false, err
 			}
 			if stored.OtherInfo == read {
@@ -669,7 +696,27 @@ func (channel *Channel) Update() error {
 		}
 	}
 	var err error
-	err = DB.Model(channel).Omit("key").Updates(channel).Error
+	if channel.OtherInfo == "" && channel.BaseURL == nil && !channel.ChannelInfo.IsMultiKey {
+		err = DB.Model(channel).Omit("key").Updates(channel).Error
+	} else {
+		// An editor can submit an old copy of other_info. Keep the current CPR
+		// snapshot, including its balance window, while applying editable fields.
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			lock := sqliteChannelKeyLock(channel.Id)
+			lock.Lock()
+			defer lock.Unlock()
+		}
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			var current Channel
+			if err := lockForUpdate(tx).Select("other_info", "key", "base_url", "channel_info").First(&current, channel.Id).Error; err != nil {
+				return err
+			}
+			if err := channel.KeepStoredCPRTelemetry(&current); err != nil {
+				return err
+			}
+			return tx.Model(channel).Omit("key").Updates(channel).Error
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -873,14 +920,28 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 	return false
 }
 
-func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) (changed bool) {
+func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
+	changed, _ := updateChannelStatus(channelId, usingKey, status, reason, nil)
+	return changed
+}
+
+// UpdateCPRChannelStatus uses the same status and ability updates as an operator
+// action, conditional on the stored channel still being eligible for linkage.
+func UpdateCPRChannelStatus(observed *Channel, status int, reason string) (bool, error) {
+	if status != common.ChannelStatusEnabled && status != common.ChannelStatusAutoDisabled {
+		return false, nil
+	}
+	return updateChannelStatus(observed.Id, "", status, reason, observed)
+}
+
+func updateChannelStatus(channelId int, usingKey string, status int, reason string, observed *Channel) (changed bool, err error) {
 	// A status set by hand names no key and is never an automatic disable; it
 	// reaches every node within seconds. An automatic change, a disable after a
 	// failure or the re-enable after a test of the key it used, is left to the
 	// periodic channel sync: the keys of busy channels change status often, and
 	// each bump reloads the whole channel cache on every node.
-	bump := usingKey == "" && status != common.ChannelStatusAutoDisabled
-	// Runs after the ability update deferred below.
+	bump := observed != nil || usingKey == "" && status != common.ChannelStatusAutoDisabled
+	// Publish only after the routing abilities have been updated.
 	defer func() {
 		if changed && bump {
 			BumpSyncTopic(SyncTopicChannels)
@@ -889,6 +950,15 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if common.MemoryCacheEnabled {
 		channelStatusLock.Lock()
 		defer channelStatusLock.Unlock()
+		if observed != nil {
+			// Reload after commit and before another local status update. Recovery
+			// must also restore the channel to group/model selection.
+			defer func() {
+				if changed {
+					InitChannelCache()
+				}
+			}()
+		}
 	}
 
 	// ChannelInfo stores both multi-key status and the polling cursor. Hold the
@@ -898,15 +968,15 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
 
-	if common.MemoryCacheEnabled {
+	if common.MemoryCacheEnabled && observed == nil {
 		channelCache, _ := CacheGetChannel(channelId)
 		if channelCache == nil {
-			return false
+			return false, nil
 		}
 		// A request failure must not replace an admin's manual disable;
 		// otherwise automatic recovery could re-enable the channel later.
 		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
-			return false
+			return false, nil
 		}
 		if channelCache.ChannelInfo.IsMultiKey {
 			beforeStatus := channelCache.Status
@@ -920,25 +990,30 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		} else {
 			// 如果缓存渠道存在，且状态已是目标状态，直接返回
 			if channelCache.Status == status {
-				return false
+				return false, nil
 			}
 			CacheUpdateChannelStatus(channelId, status)
 		}
 	}
 
 	shouldUpdateAbilities := false
-	defer func() {
-		if shouldUpdateAbilities {
-			err := UpdateAbilityStatus(channelId, status == common.ChannelStatusEnabled)
-			if err != nil {
-				common.SysLog(common.LogText("failed to update ability status: channel_id=%d, error=%v", channelId, err))
-			}
-		}
-	}()
 	// The status, the key statuses and the status reason are written from the
 	// stored row, keeping what another writer stores in other_info meanwhile.
-	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
+	change := func(channel *Channel) (map[string]any, error) {
 		shouldUpdateAbilities = false
+		if observed != nil {
+			expected := common.ChannelStatusEnabled
+			if status == common.ChannelStatusEnabled {
+				expected = common.ChannelStatusAutoDisabled
+			}
+			if channel.Status != expected || !channel.GetAutoBan() || channel.ChannelInfo.IsMultiKey || !channel.sameCPRIdentity(observed) {
+				return nil, nil
+			}
+			current := channel.GetCPRTelemetry()
+			if current == nil || observed.CPRTelemetry == nil || current.Status != observed.CPRTelemetry.Status || current.AccountID != observed.CPRTelemetry.AccountID || current.SyncedAt != observed.CPRTelemetry.SyncedAt {
+				return nil, nil
+			}
+		}
 		// Check the stored row too, since this node's cache may be stale.
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
 			return nil, nil
@@ -962,10 +1037,21 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			handlerMultiKeyUpdate(channel, usingKey, status, reason)
 			shouldUpdateAbilities = beforeStatus != channel.Status
 		} else {
-			info := channel.GetOtherInfo()
-			info["status_reason"] = reason
-			info["status_time"] = common.GetTimestamp()
-			channel.SetOtherInfo(info)
+			info, err := channel.rawOtherInfo()
+			if err != nil {
+				return nil, err
+			}
+			info["status_reason"], err = common.Marshal(reason)
+			if err != nil {
+				return nil, err
+			}
+			info["status_time"], err = common.Marshal(common.GetTimestamp())
+			if err != nil {
+				return nil, err
+			}
+			if err := channel.setRawOtherInfo(info); err != nil {
+				return nil, err
+			}
 			channel.Status = status
 			shouldUpdateAbilities = true
 		}
@@ -974,12 +1060,44 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			updates["channel_info"] = channel.ChannelInfo
 		}
 		return updates, nil
-	})
-	shouldUpdateAbilities = shouldUpdateAbilities && written
+	}
+	var written bool
+	if observed == nil {
+		written, err = UpdateChannelOtherInfo(channelId, change)
+		if written && shouldUpdateAbilities {
+			if abilityErr := UpdateAbilityStatus(channelId, status == common.ChannelStatusEnabled); abilityErr != nil {
+				common.SysLog(common.LogText("failed to update ability status: channel_id=%d, error=%v", channelId, abilityErr))
+			}
+		}
+	} else {
+		// Lock the persisted identity while changing routing. Both the status and
+		// its ability rows must commit before publishing the transition to caches.
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			lock := sqliteChannelKeyLock(channelId)
+			lock.Lock()
+			defer lock.Unlock()
+		}
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			locked := lockForUpdate(tx).Session(&gorm.Session{})
+			var updateErr error
+			written, updateErr = updateChannelOtherInfo(locked, channelId, change)
+			if updateErr != nil || !written {
+				return updateErr
+			}
+			return tx.Model(&Ability{}).Where("channel_id = ?", channelId).Update("enabled", status == common.ChannelStatusEnabled).Error
+		})
+		if err != nil {
+			written = false
+		}
+	}
+
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
 	}
-	return written
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return written, err
 }
 
 // channelPluginHasHook reports a task plugin channel whose plugin exports

@@ -139,6 +139,9 @@ func main() {
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
 	service.StartNodeSync()
+	if common.IsMasterNode && service.IsCPRTelemetryConfigured() {
+		go service.RunCPRTelemetrySync()
+	}
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
@@ -332,6 +335,7 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	service.ConfigureCPRTelemetry()
 
 	logger.SetupLogger()
 

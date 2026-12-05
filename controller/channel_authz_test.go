@@ -98,6 +98,7 @@ func TestChannelHasSensitiveChanges(t *testing.T) {
 
 func TestClearChannelReadOnlyFields(t *testing.T) {
 	channel := PatchChannel{Channel: model.Channel{
+		CPRTelemetry:       &model.ChannelCPRTelemetry{Status: "normal"},
 		CreatedTime:        11,
 		TestTime:           22,
 		ResponseTime:       33,
@@ -109,6 +110,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 	}}
 
 	clearChannelReadOnlyFields(&channel, map[string]any{
+		"cpr_telemetry":        channel.CPRTelemetry,
 		"created_time":         channel.CreatedTime,
 		"test_time":            channel.TestTime,
 		"response_time":        channel.ResponseTime,
@@ -119,6 +121,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		"group":                channel.Group,
 	})
 
+	assert.Nil(t, channel.CPRTelemetry)
 	assert.Zero(t, channel.CreatedTime)
 	assert.Zero(t, channel.TestTime)
 	assert.Zero(t, channel.ResponseTime)

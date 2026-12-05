@@ -38,28 +38,36 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 
 	success := model.UpdateChannelStatus(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason)
 	if success {
-		closeWebSockets, channel := shouldCloseActiveWebSocketsAfterDisable(channelError.ChannelId)
-		if closeWebSockets {
-			CloseActiveWebSocketsForChannel(channelError.ChannelId, ChannelDisabledCloseReason)
-		}
-		params := map[string]any{"Name": channelError.ChannelName, "Id": channelError.ChannelId, "Reason": reason}
-		NotifyChannelWatchers(formatNotifyType(channelError.ChannelId, common.ChannelStatusAutoDisabled), func(lang string) (string, string) {
-			return i18n.Translate(lang, i18n.MsgChannelNotifyDisabledSubject, params), i18n.Translate(lang, i18n.MsgChannelNotifyDisabledContent, params)
-		})
-		if common.IsMasterNode && channel != nil {
-			scheduledPlugins.disabled(channel, channelError.UsingKey, time.Now())
-		}
+		notifyChannelDisabled(channelError.ChannelId, channelError.ChannelName, channelError.UsingKey, reason)
+	}
+}
+
+func notifyChannelDisabled(channelID int, name, usingKey, reason string) {
+	closeWebSockets, channel := shouldCloseActiveWebSocketsAfterDisable(channelID)
+	if closeWebSockets {
+		CloseActiveWebSocketsForChannel(channelID, ChannelDisabledCloseReason)
+	}
+	params := map[string]any{"Name": name, "Id": channelID, "Reason": reason}
+	NotifyChannelWatchers(formatNotifyType(channelID, common.ChannelStatusAutoDisabled), func(lang string) (string, string) {
+		return i18n.Translate(lang, i18n.MsgChannelNotifyDisabledSubject, params), i18n.Translate(lang, i18n.MsgChannelNotifyDisabledContent, params)
+	})
+	if common.IsMasterNode && channel != nil {
+		scheduledPlugins.disabled(channel, usingKey, time.Now())
 	}
 }
 
 func EnableChannel(channelId int, usingKey string, channelName string) {
 	success := model.UpdateChannelStatus(channelId, usingKey, common.ChannelStatusEnabled, "")
 	if success {
-		params := map[string]any{"Name": channelName, "Id": channelId}
-		NotifyChannelWatchers(formatNotifyType(channelId, common.ChannelStatusEnabled), func(lang string) (string, string) {
-			return i18n.Translate(lang, i18n.MsgChannelNotifyEnabledSubject, params), i18n.Translate(lang, i18n.MsgChannelNotifyEnabledContent, params)
-		})
+		notifyChannelEnabled(channelId, channelName)
 	}
+}
+
+func notifyChannelEnabled(channelId int, channelName string) {
+	params := map[string]any{"Name": channelName, "Id": channelId}
+	NotifyChannelWatchers(formatNotifyType(channelId, common.ChannelStatusEnabled), func(lang string) (string, string) {
+		return i18n.Translate(lang, i18n.MsgChannelNotifyEnabledSubject, params), i18n.Translate(lang, i18n.MsgChannelNotifyEnabledContent, params)
+	})
 }
 
 func ShouldDisableChannel(err *types.NewAPIError) bool {

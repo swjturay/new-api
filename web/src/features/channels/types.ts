@@ -63,6 +63,38 @@ export type ChannelBalanceWindow = z.infer<typeof channelBalanceWindowSchema>
 export type ChannelBalanceResult = z.infer<typeof channelBalanceResultSchema>
 export type ChannelBalanceDetail = z.infer<typeof channelBalanceDetailSchema>
 
+export const channelCPRTelemetrySchema = z.object({
+  account_id: z.string().optional(),
+  account_name: z.string().optional(),
+  account_notes: z.string().optional(),
+  account_email: z.string().optional(),
+  plan_type: z.string().optional(),
+  plan_type_display: z.string().optional(),
+  proxy_name: z.string().optional(),
+  status: z.string().optional(),
+  error_reason: z.string().optional(),
+  error_message: z.string().optional(),
+  weekly_reset_at_display: z.string().optional(),
+  credits_balance: z.string().optional(),
+  access_token_expires_at_display: z.string().optional(),
+  rate_limited_until: z.string().optional(),
+  sync_error: z.string().optional(),
+  enabled: z.boolean().optional(),
+  limit_reached: z.boolean().optional(),
+  has_credits: z.boolean().optional(),
+  weekly_reset_at: z.number().optional(),
+  access_token_expires_at: z.number().optional(),
+  in_flight: z.number().optional(),
+  protection_rules_count: z.number().optional(),
+  requests_1h: z.number().optional(),
+  overload_1h: z.number().optional(),
+  synced_at: z.number().optional(),
+  weekly_used_percent: z.number().nullish(),
+  overload_rate_1h: z.number().nullish(),
+})
+
+export type ChannelCPRTelemetry = z.infer<typeof channelCPRTelemetrySchema>
+
 export const channelSchema = z.object({
   id: z.number(),
   type: z.number(),
@@ -80,6 +112,7 @@ export const channelSchema = z.object({
   balance: z.number().default(0), // in USD
   balance_updated_time: z.number(),
   balance_detail: channelBalanceDetailSchema.nullish(),
+  cpr_telemetry: channelCPRTelemetrySchema.nullish(),
   models: z.string().default(''),
   group: z.string().default('default'),
   used_quota: z.number().default(0),
