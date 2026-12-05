@@ -372,6 +372,8 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&InsightsUserModelDaily{},
+		&InsightsCostAccount{},
+		&InsightsCostAccountMonth{},
 		&SystemInstance{},
 		&SystemTask{},
 		&SystemTaskLock{},
@@ -380,6 +382,9 @@ func migrateDB() error {
 		&UserAccessToken{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := MigrateInsightsCostUsage(DB); err != nil {
 		return err
 	}
 	if err := InitializeUserAuthVersions(); err != nil {

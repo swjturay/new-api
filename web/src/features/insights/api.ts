@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   CancelledError,
   hashKey,
+  keepPreviousData,
   queryOptions,
   type QueryClient,
 } from '@tanstack/react-query'
@@ -29,6 +30,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { selectCanViewInsights } from './access'
+import type { CostDashboard, CostFilters, CostMonthRecord } from './costs/types'
 import type {
   DepartmentDetails,
   DepartmentFilters,
@@ -169,4 +171,38 @@ export function departmentQueries(
         ),
     }),
   }
+}
+
+export function costDashboardQuery(scope: string, filters: CostFilters) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== '') params.set(key, String(value))
+  }
+  return queryOptions({
+    ...insightsQueryBehavior,
+    queryKey: [...INSIGHTS_QUERY_KEY, scope, 'costs', params.toString()],
+    placeholderData: keepPreviousData,
+    queryFn: ({ client, signal }) =>
+      getInsights<CostDashboard>('costs', client, signal, params),
+  })
+}
+
+export async function saveCostMonth(
+  accountKey: string,
+  month: string,
+  record: CostMonthRecord
+) {
+  const { data } = await api.put<ApiResponse<unknown>>(
+    `/api/insights/admin/costs/accounts/${encodeURIComponent(accountKey)}/months/${month}`,
+    record
+  )
+  requireServerSuccess(data)
+}
+
+export async function stopCostContribution(accountKey: string, month: string) {
+  const { data } = await api.post<ApiResponse<unknown>>(
+    `/api/insights/admin/costs/accounts/${encodeURIComponent(accountKey)}/stop`,
+    { month }
+  )
+  requireServerSuccess(data)
 }

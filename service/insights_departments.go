@@ -3,8 +3,10 @@ package service
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -489,7 +491,14 @@ type InsightsDepartmentDetails struct {
 	MonthlyMembers    []insightsMonthlyMembers      `json:"monthly_members"`
 	ModelSeries       []insightsModelSeriesPoint    `json:"model_series"`
 	Performance       insightsPerformance           `json:"performance"`
-	MonthlyActualCost []any                         `json:"monthly_actual_cost"`
+	MonthlyActualCost []MonthlyActualCostPoint      `json:"monthly_actual_cost"`
+}
+
+type MonthlyActualCostPoint struct {
+	Month        string      `json:"month"`
+	ActualCost   *float64    `json:"actual_cost"`
+	PlatformCost json.Number `json:"platform_cost"`
+	Completeness float64     `json:"completeness"`
 }
 
 func GetDepartmentDetails(ctx context.Context, filter InsightsFilter, performanceModel string) (InsightsDepartmentDetails, error) {
@@ -499,7 +508,7 @@ func GetDepartmentDetails(ctx context.Context, filter InsightsFilter, performanc
 func getDepartmentDetails(ctx context.Context, filter InsightsFilter, performanceModel string, now time.Time) (InsightsDepartmentDetails, error) {
 	result := InsightsDepartmentDetails{
 		DepartmentPareto: []insightsParetoEntry[string]{}, MemberPareto: []insightsMemberPareto{},
-		MonthlyMembers: []insightsMonthlyMembers{}, ModelSeries: []insightsModelSeriesPoint{}, MonthlyActualCost: []any{},
+		MonthlyMembers: []insightsMonthlyMembers{}, ModelSeries: []insightsModelSeriesPoint{}, MonthlyActualCost: []MonthlyActualCostPoint{},
 	}
 	dates, err := filter.dateRange(now)
 	if err != nil {
@@ -591,6 +600,32 @@ func getDepartmentDetails(ctx context.Context, filter InsightsFilter, performanc
 	if tpotSamples > 0 {
 		average := tpot / float64(tpotSamples)
 		result.Performance.TPOTMs = &average
+	}
+	current := now.In(insightsLocation).Format(insightsCostMonthLayout)
+	if current >= insightsCostFirstMonth {
+		data, err := loadCostData(ctx, current)
+		if err != nil {
+			return result, err
+		}
+		usage, err := loadCostUsage(ctx, insightsCostFirstMonth, current, false)
+		if err != nil {
+			return result, err
+		}
+		first, _ := parseCostMonth(insightsCostFirstMonth, now)
+		for _, point := range data.trend(usage, first, insightsMonthStart(now.In(insightsLocation)), filter.Departments, "") {
+			var completeness float64
+			if point.TotalAccounts > 0 {
+				completeness = float64(point.CompletedAccounts) / float64(point.TotalAccounts)
+			}
+			var actualCost *float64
+			if point.CompletedAccounts > 0 {
+				amount, _ := strconv.ParseFloat(point.ActualCost, 64)
+				actualCost = &amount
+			}
+			result.MonthlyActualCost = append(result.MonthlyActualCost, MonthlyActualCostPoint{
+				Month: point.Month, ActualCost: actualCost, PlatformCost: json.Number(point.PlatformCost), Completeness: completeness,
+			})
+		}
 	}
 	return result, nil
 }

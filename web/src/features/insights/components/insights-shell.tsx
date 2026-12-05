@@ -45,6 +45,7 @@ import { useInsightsPermission } from './use-insights-permission'
 
 const tabs = [
   { to: '/insights/departments', labelKey: 'Department Data' },
+  { to: '/insights/costs', labelKey: 'Cost Data' },
 ] as const
 
 export function InsightsShell(props: { children: ReactNode }) {

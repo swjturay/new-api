@@ -592,6 +592,10 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	}
 	var deletedCount int64
 	for _, chunk := range lo.Chunk(ids, 200) {
+		if err := archiveChannelCostAccounts(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
 			tx.Rollback()
@@ -758,13 +762,18 @@ func (channel *Channel) UpdateBalance(balance float64) {
 }
 
 func (channel *Channel) Delete() error {
-	var err error
-	err = DB.Delete(channel).Error
-	if err != nil {
-		return err
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := archiveChannelCostAccounts(tx, []int{channel.Id}); err != nil {
+			return err
+		}
+		if err := tx.Delete(channel).Error; err != nil {
+			return err
+		}
+		return tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error
+	})
+	if err == nil {
+		BumpSyncTopic(SyncTopicChannels)
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = channel.DeleteAbilities()
 	return err
 }
 
@@ -1256,16 +1265,37 @@ func updateChannelUsedQuota(id int, quota int) {
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return deleteChannelsByStatuses(status)
 }
 
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	if result.Error == nil {
+	deleted, err := deleteChannelsByStatuses(common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled)
+	if err == nil {
 		BumpSyncTopic(SyncTopicChannels)
 	}
-	return result.RowsAffected, result.Error
+	return deleted, err
+}
+
+func deleteChannelsByStatuses(statuses ...int64) (int64, error) {
+	var deleted int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var ids []int
+		if err := lockForUpdate(tx).Model(&Channel{}).Where("status IN ?", statuses).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for chunk := range slices.Chunk(ids, 200) {
+			if err := archiveChannelCostAccounts(tx, chunk); err != nil {
+				return err
+			}
+			result := tx.Delete(&Channel{}, chunk)
+			if result.Error != nil {
+				return result.Error
+			}
+			deleted += result.RowsAffected
+		}
+		return nil
+	})
+	return deleted, err
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {

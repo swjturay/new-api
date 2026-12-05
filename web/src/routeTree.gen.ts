@@ -41,6 +41,7 @@ import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authe
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard/$section'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
 import { Route as AuthenticatedInsightsIndexRouteImport } from './routes/_authenticated/insights/index'
+import { Route as AuthenticatedInsightsCostsRouteImport } from './routes/_authenticated/insights/costs'
 import { Route as AuthenticatedInsightsDepartmentsRouteImport } from './routes/_authenticated/insights/departments'
 import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authenticated/keys/index'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
@@ -241,6 +242,12 @@ const AuthenticatedInsightsIndexRoute =
   AuthenticatedInsightsIndexRouteImport.update({
     id: '/',
     path: '/',
+    getParentRoute: () => AuthenticatedInsightsRouteRoute,
+  } as any)
+const AuthenticatedInsightsCostsRoute =
+  AuthenticatedInsightsCostsRouteImport.update({
+    id: '/costs',
+    path: '/costs',
     getParentRoute: () => AuthenticatedInsightsRouteRoute,
   } as any)
 const AuthenticatedInsightsDepartmentsRoute =
@@ -485,6 +492,7 @@ export interface FileRoutesByFullPath {
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/insights/costs': typeof AuthenticatedInsightsCostsRoute
   '/insights/departments': typeof AuthenticatedInsightsDepartmentsRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -551,6 +559,7 @@ export interface FileRoutesByTo {
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/insights/costs': typeof AuthenticatedInsightsCostsRoute
   '/insights/departments': typeof AuthenticatedInsightsDepartmentsRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -622,6 +631,7 @@ export interface FileRoutesById {
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/_authenticated/insights/costs': typeof AuthenticatedInsightsCostsRoute
   '/_authenticated/insights/departments': typeof AuthenticatedInsightsDepartmentsRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -692,6 +702,7 @@ export interface FileRouteTypes {
     | '/chat/$chatId'
     | '/dashboard/$section'
     | '/errors/$error'
+    | '/insights/costs'
     | '/insights/departments'
     | '/models/$section'
     | '/usage-logs/$section'
@@ -758,6 +769,7 @@ export interface FileRouteTypes {
     | '/chat/$chatId'
     | '/dashboard/$section'
     | '/errors/$error'
+    | '/insights/costs'
     | '/insights/departments'
     | '/models/$section'
     | '/usage-logs/$section'
@@ -828,6 +840,7 @@ export interface FileRouteTypes {
     | '/_authenticated/chat/$chatId'
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/errors/$error'
+    | '/_authenticated/insights/costs'
     | '/_authenticated/insights/departments'
     | '/_authenticated/models/$section'
     | '/_authenticated/usage-logs/$section'
@@ -1114,6 +1127,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedInsightsIndexRouteImport
       parentRoute: typeof AuthenticatedInsightsRouteRoute
     }
+    '/_authenticated/insights/costs': {
+      id: '/_authenticated/insights/costs'
+      path: '/costs'
+      fullPath: '/insights/costs'
+      preLoaderRoute: typeof AuthenticatedInsightsCostsRouteImport
+      parentRoute: typeof AuthenticatedInsightsRouteRoute
+    }
     '/_authenticated/insights/departments': {
       id: '/_authenticated/insights/departments'
       path: '/departments'
@@ -1396,12 +1416,14 @@ const authRouteRouteWithChildren = authRouteRoute._addFileChildren(
 )
 
 interface AuthenticatedInsightsRouteRouteChildren {
+  AuthenticatedInsightsCostsRoute: typeof AuthenticatedInsightsCostsRoute
   AuthenticatedInsightsDepartmentsRoute: typeof AuthenticatedInsightsDepartmentsRoute
   AuthenticatedInsightsIndexRoute: typeof AuthenticatedInsightsIndexRoute
 }
 
 const AuthenticatedInsightsRouteRouteChildren: AuthenticatedInsightsRouteRouteChildren =
   {
+    AuthenticatedInsightsCostsRoute: AuthenticatedInsightsCostsRoute,
     AuthenticatedInsightsDepartmentsRoute:
       AuthenticatedInsightsDepartmentsRoute,
     AuthenticatedInsightsIndexRoute: AuthenticatedInsightsIndexRoute,

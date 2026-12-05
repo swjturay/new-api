@@ -32,8 +32,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ISpec } from '@visactor/vchart'
 import { AxiosError } from 'axios'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -53,6 +55,32 @@ import type {
   DepartmentOverview,
   InsightsBootstrap,
 } from '../types'
+
+vi.mock('../components/insights-chart', () => ({
+  default: ({ spec }: { spec: ISpec }) => {
+    const data = Array.isArray(spec.data) ? spec.data[0] : undefined
+    const values = data && 'values' in data ? data.values : undefined
+    const tooltip =
+      spec.type === 'bar' ? spec.tooltip?.dimension?.content : undefined
+    const firstLine = Array.isArray(tooltip) ? tooltip[0] : undefined
+    const format =
+      firstLine && typeof firstLine === 'object' && 'value' in firstLine
+        ? firstLine.value
+        : undefined
+    return (
+      <div
+        data-testid='chart-data'
+        data-formatted-values={
+          typeof format === 'function' && Array.isArray(values)
+            ? JSON.stringify(values.map((datum) => format(datum)))
+            : undefined
+        }
+      >
+        {JSON.stringify(values)}
+      </div>
+    )
+  },
+}))
 
 const allowed: AuthUser = {
   id: 4,
@@ -157,6 +185,7 @@ async function setup(
     user?: AuthUser
     self?: () => AuthUser | Promise<AuthUser>
     rejectDetails?: () => boolean
+    monthlyActualCost?: () => DepartmentDetails['monthly_actual_cost']
     bootstrapAllowed?: boolean
   } = {}
 ) {
@@ -187,7 +216,9 @@ async function setup(
             response: { status: 403 },
           })
         }
-        payload = details
+        payload = options.monthlyActualCost
+          ? { ...details, monthly_actual_cost: options.monthlyActualCost() }
+          : details
         break
       default:
         throw new Error(`Unexpected request: ${url}`)
@@ -274,9 +305,11 @@ describe('department route access', () => {
     expect(session.insightsRequests().map(([url]) => url)).toEqual([
       '/api/insights/bootstrap',
     ])
-    expect(
-      session.client.getQueriesData({ queryKey: INSIGHTS_QUERY_KEY })
-    ).toEqual([])
+    await waitFor(() =>
+      expect(
+        session.client.getQueriesData({ queryKey: INSIGHTS_QUERY_KEY })
+      ).toEqual([])
+    )
     expect(useAuthStore.getState().auth.insightsDenied).toBe(false)
   })
 
@@ -644,4 +677,68 @@ describe('department route access', () => {
     expect(useAuthStore.getState().auth.user?.role).toBe(ROLE.ADMIN)
     expect(useAuthStore.getState().auth.insightsDenied).toBe(true)
   })
+})
+
+it('plots confirmed monthly actual costs and totals after department details refresh', async () => {
+  let monthlyActualCost: DepartmentDetails['monthly_actual_cost'] = []
+  const session = await setup({ monthlyActualCost: () => monthlyActualCost })
+  await screen.findByRole('heading', { name: 'Members and usage' })
+  await waitFor(() => expect(session.params('details')).toHaveLength(1))
+  expect(
+    screen.queryByRole('img', { name: 'Monthly actual cost' })
+  ).not.toBeInTheDocument()
+
+  monthlyActualCost = [
+    {
+      month: '2026-10',
+      actual_cost: 12.34,
+      platform_cost: 40,
+      completeness: 0.5,
+    },
+    { month: '2026-08', actual_cost: null, platform_cost: 17, completeness: 0 },
+    { month: '2026-09', actual_cost: 0, platform_cost: 23, completeness: 1 },
+  ]
+  await session.client.invalidateQueries({ queryKey: INSIGHTS_QUERY_KEY })
+
+  const chart = within(
+    await screen.findByRole('img', { name: 'Monthly actual cost' })
+  )
+  const chartData = await chart.findByTestId('chart-data')
+  expect(chartData).toHaveTextContent(
+    '[{"bucket":"2026-09","value":0},{"bucket":"2026-10","value":12.34}]'
+  )
+  expect(chartData).toHaveAttribute(
+    'data-formatted-values',
+    '["$0.00","$12.34"]'
+  )
+  expect(screen.getByText('Total $12.34')).toBeVisible()
+})
+
+it('shows an empty cost chart until a month has a confirmed amount, including zero', async () => {
+  let monthlyActualCost: DepartmentDetails['monthly_actual_cost'] = [
+    { month: '2026-08', actual_cost: null, platform_cost: 17, completeness: 0 },
+  ]
+  const session = await setup({ monthlyActualCost: () => monthlyActualCost })
+
+  expect(
+    await screen.findByRole('heading', { name: 'Monthly actual cost' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('img', { name: 'Monthly actual cost' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('Total $0.00')).not.toBeInTheDocument()
+
+  monthlyActualCost = [
+    ...monthlyActualCost,
+    { month: '2026-09', actual_cost: 0, platform_cost: 23, completeness: 1 },
+  ]
+  await session.client.invalidateQueries({ queryKey: INSIGHTS_QUERY_KEY })
+
+  const chart = within(
+    await screen.findByRole('img', { name: 'Monthly actual cost' })
+  )
+  expect(await chart.findByTestId('chart-data')).toHaveTextContent(
+    '[{"bucket":"2026-09","value":0}]'
+  )
+  expect(screen.getByText('Total $0.00')).toBeVisible()
 })

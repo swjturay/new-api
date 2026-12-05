@@ -111,7 +111,7 @@ export type DepartmentDetails = {
   }
   monthly_actual_cost: {
     month: string
-    actual_cost: number
+    actual_cost: number | null
     platform_cost: number
     completeness: number
   }[]

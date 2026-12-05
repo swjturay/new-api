@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,13 +35,18 @@ func TestInsightsRoutes(t *testing.T) {
 		model.DB, model.LOG_DB, common.RedisEnabled = previousDB, previousLogDB, previousRedis
 		common.SetDatabaseTypes(previousMainType, previousLogType)
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.InsightsUserModelDaily{}, &model.Log{}, &model.SystemTaskLock{}, &model.UserSession{}, &model.AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.InsightsCostAccount{}, &model.InsightsCostAccountMonth{}, &model.InsightsCostMonthlyUserUsage{}, &model.User{}, &model.InsightsUserModelDaily{}, &model.Log{}, &model.SystemTaskLock{}, &model.UserSession{}, &model.AuditLog{}))
 	engine := gin.New()
 	SetApiRouter(engine)
 
-	request := func(method, path, token string) *httptest.ResponseRecorder {
+	request := func(method, path, token string, body ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "/api/insights"+path, nil)
+		var payload string
+		if len(body) > 0 {
+			payload = body[0]
+		}
+		req := httptest.NewRequest(method, "/api/insights"+path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -63,7 +69,7 @@ func TestInsightsRoutes(t *testing.T) {
 	member, memberToken := session("insights-member", common.RoleCommonUser, true)
 	disabled, disabledToken := session("insights-disabled", common.RoleCommonUser, true)
 	_, ordinaryToken := session("insights-ordinary", common.RoleCommonUser, false)
-	_, adminToken := session("insights-admin", common.RoleAdminUser, false)
+	admin, adminToken := session("insights-admin", common.RoleAdminUser, false)
 	unrelated, unrelatedToken := session("insights-unrelated", common.RoleCommonUser, true)
 	require.NoError(t, model.DB.Model(&disabled).Update("status", common.UserStatusDisabled).Error)
 	_, err = model.RevokeAllUserSessions(unrelated.Id, "logout")
@@ -71,10 +77,16 @@ func TestInsightsRoutes(t *testing.T) {
 
 	check := func(t *testing.T, token string, readStatus, rollupStatus int) {
 		t.Helper()
-		for _, path := range []string{"/bootstrap", "/departments/overview?from=2026-07-01&to=2026-08-01", "/departments/details?from=2026-07-01&to=2026-08-01"} {
+		for _, path := range []string{"/bootstrap", "/costs?month=2026-08", "/departments/overview?from=2026-07-01&to=2026-08-01", "/departments/details?from=2026-07-01&to=2026-08-01"} {
 			response := request(http.MethodGet, path, token)
 			assert.Equal(t, readStatus, response.Code, "%s %s", path, response.Body.String())
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		}
+		if rollupStatus != http.StatusOK {
+			save := request(http.MethodPut, "/admin/costs/accounts/channel:1/months/2026-08", token, "{}")
+			assert.Equal(t, rollupStatus, save.Code, save.Body.String())
+			stop := request(http.MethodPost, "/admin/costs/accounts/channel:1/stop", token, `{"month":"2026-08"}`)
+			assert.Equal(t, rollupStatus, stop.Code, stop.Body.String())
 		}
 		response := request(http.MethodPost, "/admin/rollup", token)
 		assert.Equal(t, rollupStatus, response.Code, response.Body.String())
@@ -93,6 +105,50 @@ func TestInsightsRoutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { check(t, tc.token, tc.read, tc.write) })
 	}
+
+	t.Run("cost mutations and audit", func(t *testing.T) {
+		channel := model.Channel{Name: "Cost route", Key: "route-secret"}
+		require.NoError(t, db.Create(&channel).Error)
+		key := model.InsightsChannelAccountKey(channel.Id)
+		base := "/admin/costs/accounts/" + key
+		body, err := common.Marshal(service.SaveCostAccountMonthInput{
+			ContributorUserID: member.Id, PaymentMethod: "other", ActualCost: new("0.00"),
+		})
+		require.NoError(t, err)
+		for _, invalid := range []string{"unknown:1", "channel:0", "channel:01", "sub2api:-1", "channel:1%2Fextra", "channel:1/extra"} {
+			invalidBase := "/admin/costs/accounts/" + invalid
+			save := request(http.MethodPut, invalidBase+"/months/2026-08", adminToken, string(body))
+			assert.Equal(t, http.StatusBadRequest, save.Code, "%s: %s", invalid, save.Body.String())
+			stop := request(http.MethodPost, invalidBase+"/stop", adminToken, `{"month":"2026-08"}`)
+			assert.Equal(t, http.StatusBadRequest, stop.Code, "%s: %s", invalid, stop.Body.String())
+		}
+		save := request(http.MethodPut, base+"/months/2026-08", adminToken, string(body))
+		require.Equal(t, http.StatusOK, save.Code, save.Body.String())
+		conflict := request(http.MethodPost, base+"/stop", adminToken, `{"month":"2026-06"}`)
+		require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+		stop := request(http.MethodPost, base+"/stop", adminToken, `{"month":"2026-08"}`)
+		require.Equal(t, http.StatusOK, stop.Code, stop.Body.String())
+		response := request(http.MethodGet, "/costs?month=2026-08", memberToken)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), `"actual_cost":"0.00"`)
+		assert.NotContains(t, response.Body.String(), "route-secret")
+		var audit []model.AuditLog
+		require.NoError(t, db.Where("user_id = ? AND action IN ?", admin.Id, []string{"insights.cost_month_save", "insights.cost_account_stop"}).Order("id").Find(&audit).Error)
+		require.Len(t, audit, 2)
+		for _, entry := range audit {
+			assert.True(t, entry.Success)
+			require.NotNil(t, entry.Other.Op)
+			paramsJSON, err := common.Marshal(entry.Other.Op.Params)
+			require.NoError(t, err)
+			var params struct {
+				AccountKey string `json:"account_key"`
+				Month      string `json:"month"`
+			}
+			require.NoError(t, common.Unmarshal(paramsJSON, &params))
+			assert.Equal(t, key, params.AccountKey)
+			assert.Equal(t, "2026-08", params.Month)
+		}
+	})
 
 	recorder := request(http.MethodGet, "/bootstrap", adminToken)
 	var response struct {

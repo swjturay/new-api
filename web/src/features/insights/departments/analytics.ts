@@ -62,6 +62,20 @@ export function monthKey(bucket: string): string {
   return bucket.slice(0, 7)
 }
 
+export function monthlyActualCosts(
+  series: DepartmentDetails['monthly_actual_cost']
+): { points: { bucket: string; value: number }[]; total: number } {
+  const points: { bucket: string; value: number }[] = []
+  let total = 0
+  for (const entry of series) {
+    if (entry.actual_cost === null) continue
+    points.push({ bucket: monthKey(entry.month), value: entry.actual_cost })
+    total += entry.actual_cost
+  }
+  points.sort((a, b) => a.bucket.localeCompare(b.bucket))
+  return { points, total }
+}
+
 export function groupDepartments(
   distribution: DepartmentOverview['member_distribution'],
   other: string

@@ -57,13 +57,20 @@ func TestInsightsRollupAndDepartmentAnalytics(t *testing.T) {
 
 			// First migrate a fresh database, then exercise the additive
 			// migration on a Phase 1 schema with existing users and logs.
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&model.InsightsCostAccount{}, &model.InsightsCostAccountMonth{}))
+				require.NoError(t, model.MigrateInsightsCostUsage(db))
+			}
+			require.NoError(t, db.Migrator().DropTable(&model.InsightsCostAccount{}, &model.InsightsCostAccountMonth{}, &model.InsightsCostMonthlyUserUsage{}))
 			require.NoError(t, db.AutoMigrate(&model.InsightsUserModelDaily{}))
 			require.NoError(t, db.AutoMigrate(&model.InsightsUserModelDaily{}))
 			assertInsightsModelWidth(t, db, 255)
 			require.NoError(t, db.Migrator().DropTable(&model.InsightsUserModelDaily{}))
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.SystemTaskLock{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.SystemTaskLock{}, &model.SystemTask{}, &model.Channel{}, &model.Ability{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+			t.Run("upgrade monthly cost usage", func(t *testing.T) { testInsightsCostUsageMigration(t, db, logDB) })
 			testInsightsRollupAndQueries(t, db, logDB)
+			t.Run("costs", func(t *testing.T) { testInsightsCosts(t, db, logDB) })
 		})
 	}
 }
@@ -148,7 +155,8 @@ func testInsightsRollupAndQueries(t *testing.T, db, logDB *gorm.DB) {
 	}
 	require.NoError(t, db.Create(&archive).Error)
 	for range 2 {
-		require.NoError(t, db.AutoMigrate(daily))
+		require.NoError(t, db.AutoMigrate(daily, &model.InsightsCostAccount{}, &model.InsightsCostAccountMonth{}))
+		require.NoError(t, model.MigrateInsightsCostUsage(db))
 		for _, name := range indexNames {
 			require.True(t, migrator.HasIndex(daily, name), "%s", name)
 		}
@@ -222,7 +230,7 @@ func testInsightsRollupAndQueries(t *testing.T, db, logDB *gorm.DB) {
 	assert.Equal(t, "bob", details.MemberPareto[1].Name)
 	assert.Equal(t, 1.0, details.MemberPareto[1].CumulativeRatio)
 	assert.NotNil(t, details.MonthlyActualCost)
-	assert.Empty(t, details.MonthlyActualCost)
+	assert.Len(t, details.MonthlyActualCost, 3)
 
 	filter.Models = []string{"gpt-5"}
 	details, err = getDepartmentDetails(ctx, filter, "claude-sonnet", now)

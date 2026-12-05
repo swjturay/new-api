@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -91,7 +92,7 @@ func rollupInsights(ctx context.Context, now time.Time) error {
 			return fmt.Errorf("roll up %s: %w", day.Format(time.DateOnly), err)
 		}
 	}
-	return nil
+	return rollupInsightsCosts(ctx, db, logDB, now)
 }
 
 func earliestInsightsLog(logDB *gorm.DB) (sql.NullInt64, error) {
@@ -147,29 +148,20 @@ func replaceInsightsDay(db *gorm.DB, date string, daily map[insightsRollupKey]*m
 	for _, row := range daily {
 		rows = append(rows, row)
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		// A scheduled run and a manual trigger on another node can scan
-		// concurrently. Serialize only the primary DB writes.
-		lock := model.SystemTaskLock{Type: "insights_rollup"}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "type"}}, DoUpdates: clause.AssignmentColumns([]string{"updated_at"}),
-		}).Create(&lock).Error; err != nil {
-			return err
-		}
-
+	return writeInsightsRollup(db, func(tx *gorm.DB) error {
 		var existing []model.InsightsUserModelDaily
 		window := tx.Where("source = ? AND stat_date = ?", model.InsightsSourceNewAPI, date)
 		if err := window.Session(&gorm.Session{}).Select("id", "user_id", "model_name", "updated_at").Find(&existing).Error; err != nil {
 			return err
 		}
 		if retentionBoundary && len(existing) > 0 {
-			return tx.Delete(&lock).Error
+			return nil
 		}
 		staleIDs := make([]uint, 0)
 		for _, row := range existing {
 			// A newer scan (or another scan in the same second) already committed.
 			if row.UpdatedAt >= updatedAt {
-				return tx.Delete(&lock).Error
+				return nil
 			}
 			if daily[insightsRollupKey{row.UserId, row.ModelName}] == nil {
 				staleIDs = append(staleIDs, row.Id)
@@ -193,8 +185,143 @@ func replaceInsightsDay(db *gorm.DB, date string, daily map[insightsRollupKey]*m
 				return err
 			}
 		}
+		return nil
+	})
+}
+
+func writeInsightsRollup(db *gorm.DB, write func(*gorm.DB) error) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Separate nodes can scan concurrently. Serialize only the writes.
+		lock := model.SystemTaskLock{Type: "insights_rollup"}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "type"}}, DoUpdates: clause.AssignmentColumns([]string{"updated_at"}),
+		}).Create(&lock).Error; err != nil {
+			return err
+		}
+		if err := write(tx); err != nil {
+			return err
+		}
 		return tx.Delete(&lock).Error
 	})
+}
+
+func rollupInsightsCosts(ctx context.Context, db, logDB *gorm.DB, now time.Time) error {
+	earliest, err := earliestInsightsLog(logDB)
+	if err != nil || !earliest.Valid {
+		return err
+	}
+	today := insightsDay(now)
+	first, _ := time.ParseInLocation(insightsCostMonthLayout, insightsCostFirstMonth, insightsLocation)
+	start := insightsDay(time.Unix(earliest.Int64, 0))
+	if start.Before(first) {
+		start = first
+	}
+	var months []string
+	if err := db.Model(&model.InsightsCostMonthlyUserUsage{}).Where("source = ?", model.InsightsSourceNewAPI).
+		Order("month DESC").Limit(1).Pluck("month", &months).Error; err != nil {
+		return err
+	}
+	if len(months) > 0 {
+		latest, err := time.ParseInLocation(insightsCostMonthLayout, months[0], insightsLocation)
+		if err != nil {
+			return fmt.Errorf("parse latest cost rollup month: %w", err)
+		}
+		if previous := latest.AddDate(0, -1, 0); previous.After(start) {
+			start = previous
+		}
+	}
+	var snapshots []struct {
+		Month     string
+		UpdatedAt int64
+	}
+	if err := db.Model(&model.InsightsCostMonthlyUserUsage{}).
+		Where("source = ? AND month BETWEEN ? AND ?", model.InsightsCostSourceNewAPIMonthly, start.Format(insightsCostMonthLayout), today.Format(insightsCostMonthLayout)).
+		Select("month, MAX(updated_at) AS updated_at").Group("month").Scan(&snapshots).Error; err != nil {
+		return err
+	}
+	coveredThrough := make(map[string]int64, len(snapshots))
+	for _, snapshot := range snapshots {
+		coveredThrough[snapshot.Month] = snapshot.UpdatedAt
+	}
+	for day := start; !day.After(today); day = day.AddDate(0, 0, 1) {
+		date := day.Format(time.DateOnly)
+		from := day.Unix()
+		if covered := coveredThrough[day.Format(insightsCostMonthLayout)]; covered >= from {
+			if covered >= day.AddDate(0, 0, 1).Unix()-1 || covered >= now.Unix() {
+				continue
+			}
+			from = covered + 1
+		}
+		rows, err := aggregateInsightsCostDay(logDB, day, from, now)
+		if err != nil {
+			return fmt.Errorf("scan Insights cost logs for %s: %w", date, err)
+		}
+		retentionBoundary := false
+		if day.Before(today) {
+			retentionBoundary = earliest.Int64 > day.Unix()
+			earliest, err = earliestInsightsLog(logDB)
+			if err != nil || !earliest.Valid {
+				return err
+			}
+			retentionBoundary = retentionBoundary || earliest.Int64 > day.Unix()
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, insightsDayWriteTimeout)
+		err = writeInsightsRollup(db.WithContext(writeCtx), func(tx *gorm.DB) error {
+			window := tx.Where("source = ? AND stat_date = ?", model.InsightsSourceNewAPI, date)
+			var newest []int64
+			if err := window.Session(&gorm.Session{}).Model(&model.InsightsCostMonthlyUserUsage{}).
+				Order("updated_at DESC").Limit(1).Pluck("updated_at", &newest).Error; err != nil {
+				return err
+			}
+			if len(newest) > 0 && (retentionBoundary || newest[0] >= now.Unix()) {
+				return nil
+			}
+			if err := window.Delete(&model.InsightsCostMonthlyUserUsage{}).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return nil
+			}
+			return tx.CreateInBatches(rows, 100).Error
+		})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("roll up Insights costs for %s: %w", date, err)
+		}
+	}
+	return nil
+}
+
+func aggregateInsightsCostDay(logDB *gorm.DB, day time.Time, from int64, now time.Time) ([]model.InsightsCostMonthlyUserUsage, error) {
+	type usageKey struct{ channelID, userID int }
+	usage := make(map[usageKey]*model.InsightsUserModelDaily)
+	logs := logDB.Model(&model.Log{}).
+		Select("id", "user_id", "channel_id", "type", "prompt_tokens", "completion_tokens", "quota", "other").
+		Where("created_at >= ? AND created_at < ? AND created_at <= ? AND type = ? AND channel_id > 0",
+			from, day.AddDate(0, 0, 1).Unix(), now.Unix(), model.LogTypeConsume)
+	if err := visitInsightsLogs(logs, func(log model.Log) {
+		key := usageKey{log.ChannelId, log.UserId}
+		if usage[key] == nil {
+			usage[key] = &model.InsightsUserModelDaily{}
+		}
+		addInsightsLog(usage[key], log)
+	}); err != nil {
+		return nil, err
+	}
+	rows := make([]model.InsightsCostMonthlyUserUsage, 0, len(usage))
+	for key, total := range usage {
+		micros := math.Round(float64(total.QuotaUsed) / common.QuotaPerUnit * 1_000_000)
+		if math.IsNaN(micros) || micros >= 1<<63 || micros < -1<<63 {
+			return nil, fmt.Errorf("platform cost is out of range for channel %d, user %d", key.channelID, key.userID)
+		}
+		rows = append(rows, model.InsightsCostMonthlyUserUsage{
+			StatDate: day.Format(time.DateOnly), Month: day.Format(insightsCostMonthLayout), AccountKey: model.InsightsChannelAccountKey(key.channelID),
+			UserId: key.userID, Source: model.InsightsSourceNewAPI, RequestCount: total.UsageCount,
+			Tokens:             total.InputTokens + total.CacheReadTokens + total.CacheCreationTokens + total.OutputTokens,
+			PlatformCostMicros: int64(micros), UpdatedAt: now.Unix(),
+		})
+	}
+	return rows, nil
 }
 
 func visitInsightsLogs(logs *gorm.DB, visit func(model.Log)) error {

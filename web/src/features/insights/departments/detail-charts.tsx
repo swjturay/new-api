@@ -33,6 +33,7 @@ import {
   heavyUsersForMonth,
   modelFamilyTotals,
   monthKey,
+  monthlyActualCosts,
 } from './analytics'
 import { pieSpec, trendSpec } from './chart-specs'
 
@@ -223,22 +224,31 @@ export function MonthlyActualCostChart(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [currency, setCurrency] = useState<'USD' | 'CNY'>('USD')
-  const spec = useMemo(() => {
+  const { spec, description } = useMemo(() => {
+    const { points, total } = monthlyActualCosts(props.series)
+    if (points.length === 0) return {}
+
     // The shared billing formatters follow the system currency. This chart has an explicit currency selector.
     const formatter = new Intl.NumberFormat(locale, {
       style: 'currency',
       currency,
     })
-    const points = [...props.series]
-      .sort((a, b) => a.month.localeCompare(b.month))
-      .map((point) => ({
-        bucket: monthKey(point.month),
-        value: point.actual_cost * (currency === 'CNY' ? CNY_PER_USD : 1),
-      }))
-    return trendSpec(points, 'bar', locale, {
-      format: (value) => formatter.format(value),
-      label: t('Actual cost'),
+    const rate = currency === 'CNY' ? CNY_PER_USD : 1
+    const totalCost = `${t('Total')} ${formatter.format(total * rate)}`
+    const conversion = t('Fixed conversion: 1 USD = {{rate}} CNY', {
+      rate: formatMetric(CNY_PER_USD, locale),
     })
+
+    return {
+      spec: trendSpec(
+        points.map((point) => ({ ...point, value: point.value * rate })),
+        'bar',
+        locale,
+        { format: (value) => formatter.format(value), label: t('Actual cost') }
+      ),
+      description:
+        currency === 'CNY' ? `${totalCost} · ${conversion}` : totalCost,
+    }
   }, [currency, locale, props.series, t])
   if (!props.series.length) return null
 
@@ -246,26 +256,22 @@ export function MonthlyActualCostChart(props: {
     <InsightsChartCard
       title={t('Monthly actual cost')}
       spec={spec}
-      description={
-        currency === 'CNY'
-          ? t('Fixed conversion: 1 USD = {{rate}} CNY', {
-              rate: formatMetric(CNY_PER_USD, locale),
-            })
-          : undefined
-      }
+      description={description}
       action={
-        <ToggleGroup
-          variant='outline'
-          size='sm'
-          value={[currency]}
-          aria-label={t('Cost currency')}
-          onValueChange={([next]) => {
-            if (next === 'USD' || next === 'CNY') setCurrency(next)
-          }}
-        >
-          <ToggleGroupItem value='USD'>USD</ToggleGroupItem>
-          <ToggleGroupItem value='CNY'>CNY</ToggleGroupItem>
-        </ToggleGroup>
+        spec && (
+          <ToggleGroup
+            variant='outline'
+            size='sm'
+            value={[currency]}
+            aria-label={t('Cost currency')}
+            onValueChange={([next]) => {
+              if (next === 'USD' || next === 'CNY') setCurrency(next)
+            }}
+          >
+            <ToggleGroupItem value='USD'>USD</ToggleGroupItem>
+            <ToggleGroupItem value='CNY'>CNY</ToggleGroupItem>
+          </ToggleGroup>
+        )
       }
     />
   )
