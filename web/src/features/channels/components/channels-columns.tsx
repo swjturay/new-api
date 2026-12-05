@@ -79,6 +79,7 @@ import {
   getChannelTypeLabel,
   getResponseTimeConfig,
   isMultiKeyChannel,
+  isZhipuCodingPlanChannel,
   parseModelsList,
   parseGroupsList,
   parseChannelSettings,
@@ -94,7 +95,7 @@ import {
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
-import type { Channel } from '../types'
+import type { Channel, ChannelBalanceResponse } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
@@ -108,6 +109,7 @@ import {
   type CodexUsageDialogData,
 } from './dialogs/codex-usage-dialog'
 import { NumericSpinnerInput } from './numeric-spinner-input'
+import { ZhipuTelemetryCell } from './zhipu-telemetry-cell'
 
 function parseIonetMeta(otherInfo: string | null | undefined): null | {
   source?: string
@@ -504,8 +506,9 @@ export function BalanceCell({ channel }: { channel: Channel }) {
       return
     }
 
+    let response: ChannelBalanceResponse | undefined
     try {
-      const response = await updateChannelBalance(channel.id)
+      response = await updateChannelBalance(channel.id)
       if (response.success && response.balance !== undefined) {
         toast.success(
           t('Balance updated: {{balance}}', {
@@ -516,23 +519,49 @@ export function BalanceCell({ channel }: { channel: Channel }) {
             ),
           })
         )
-        void queryClient.invalidateQueries({
-          queryKey: channelsQueryKeys.lists(),
-        })
-        if (channel.cpr_telemetry || response.cpr_telemetry) {
-          void queryClient.invalidateQueries({
-            queryKey: channelsQueryKeys.cprStatus(),
-          })
-        }
       } else if (response.success && response.raw_response !== undefined) {
         setCurrentRow(channel)
         setRawBalanceResponse(response.raw_response)
+      } else if (
+        response.success &&
+        (channel.zhipu_telemetry != null || response.zhipu_telemetry != null)
+      ) {
+        toast.success(t('Zhipu status synced'))
       } else {
         handleServerError(response, t('Failed to update balance'))
       }
     } catch (error: unknown) {
       handleServerError(error, t('Failed to update balance'))
     } finally {
+      // The server can save telemetry before returning an error.
+      const refreshZhipu =
+        isZhipuCodingPlanChannel(channel) || response?.zhipu_telemetry != null
+      const refreshCPR =
+        channel.cpr_telemetry != null || response?.cpr_telemetry != null
+      if (
+        refreshZhipu ||
+        refreshCPR ||
+        (response?.success && response.balance !== undefined)
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.lists(),
+        })
+      }
+      if (refreshZhipu || refreshCPR) {
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.detail(channel.id),
+        })
+      }
+      if (refreshZhipu) {
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.zhipuStatus(),
+        })
+      }
+      if (refreshCPR) {
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.cprStatus(),
+        })
+      }
       setIsUpdating(false)
     }
   }
@@ -677,13 +706,13 @@ export function BalanceCell({ channel }: { channel: Channel }) {
  */
 export function useChannelsColumns(
   options: {
-    showCPR?: boolean
+    showSubscriptionQuota?: boolean
     enableSelection?: boolean
   } = {}
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
-  const showCPR = options.showCPR
+  const showSubscriptionQuota = options.showSubscriptionQuota
   const enableSelection = options.enableSelection ?? true
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // The column definitions only depend on the translation function, the active
@@ -1231,19 +1260,34 @@ export function useChannelsColumns(
         enableSorting: false,
       },
 
-      ...(showCPR
+      ...(showSubscriptionQuota
         ? [
             {
               id: 'cpr',
-              header: t('CPR Status'),
+              header: t('Subscription Quota'),
               size: 230,
               enableSorting: false,
-              cell: ({ row }) => (
-                <CPRTelemetryCell
-                  channel={row.original}
-                  sensitiveVisible={sensitiveVisible}
-                />
-              ),
+              cell: ({ row }) => {
+                const channel = row.original
+                if (channel.cpr_telemetry) {
+                  return (
+                    <CPRTelemetryCell
+                      channel={channel}
+                      sensitiveVisible={sensitiveVisible}
+                    />
+                  )
+                }
+                if (channel.zhipu_telemetry) {
+                  return (
+                    <ZhipuTelemetryCell
+                      channelId={channel.id}
+                      data={channel.zhipu_telemetry}
+                      sensitiveVisible={sensitiveVisible}
+                    />
+                  )
+                }
+                return <span className='text-muted-foreground'>-</span>
+              },
             } satisfies ColumnDef<Channel>,
           ]
         : []),
@@ -1344,6 +1388,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, showCPR, t, locale, sensitiveVisible]
+    [enableSelection, showSubscriptionQuota, t, locale, sensitiveVisible]
   )
 }

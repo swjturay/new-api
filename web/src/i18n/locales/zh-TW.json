@@ -7888,6 +7888,26 @@
     "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "設定時會檢查 API 連線（--verify），並為 Codex 執行 codex doctor。",
     "Terminal command": "終端機指令",
     "Windows PowerShell": "Windows PowerShell",
-    "macOS / Linux": "macOS / Linux"
+    "macOS / Linux": "macOS / Linux",
+    "5h Exhausted": "5 小時配額已用盡",
+    "5h Window": "5 小時配額",
+    "5h {{percent}}": "5 小時 {{percent}}",
+    "Auth Error": "驗證失敗",
+    "Auto-linkage off": "自動連動已關閉",
+    "Auto-linkage on": "自動連動已開啟",
+    "Credit": "點數",
+    "Monthly MCP / Tools": "MCP 工具每月配額",
+    "No matching Zhipu channels on this page": "此頁沒有符合條件的智譜渠道",
+    "Quota mode": "配額模式",
+    "Rate limit {{rate}} ({{requests}})": "限流率 {{rate}}（{{requests}}）",
+    "Rate limits / requests (1h)": "限流次數 / 請求數（1 小時）",
+    "Subscription Quota": "訂閱配額",
+    "Sync Zhipu Now": "立即同步智譜",
+    "Sync now": "立即同步",
+    "Token_quota": "詞元",
+    "Weekly Exhausted": "每週配額已用盡",
+    "Zhipu Coding Plan details": "智譜 GLM 程式設計方案詳情",
+    "Zhipu on this page": "此頁智譜渠道",
+    "Zhipu status synced": "智譜狀態已同步"
   }
 }

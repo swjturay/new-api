@@ -90,6 +90,7 @@ var channelReadOnlyFields = map[string]struct{}{
 	"used_quota":           {},
 	"balance_detail":       {},
 	"cpr_telemetry":        {},
+	"zhipu_telemetry":      {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -112,6 +113,7 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 		channel.UsedQuota = 0
 	}
 	channel.CPRTelemetry = nil
+	channel.ZhipuTelemetry = nil
 	if _, ok := requestData["balance_detail"]; ok {
 		channel.BalanceDetail = nil
 	}

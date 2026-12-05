@@ -139,6 +139,9 @@ func main() {
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
 	service.StartNodeSync()
+	if common.IsMasterNode {
+		go service.RunZhipuTelemetrySync()
+	}
 	if common.IsMasterNode && service.IsCPRTelemetryConfigured() {
 		go service.RunCPRTelemetrySync()
 	}
@@ -336,6 +339,7 @@ func InitResources() error {
 	// 加载环境变量
 	common.InitEnv()
 	service.ConfigureCPRTelemetry()
+	service.ConfigureZhipuTelemetry()
 
 	logger.SetupLogger()
 

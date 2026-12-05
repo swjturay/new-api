@@ -28,7 +28,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getTaskPluginOptions } from '../api'
 import { CHANNEL_TYPE_TASK_PLUGIN, MODEL_FETCHABLE_TYPES } from '../constants'
-import { parseChannelSettings } from '../lib/channel-utils'
+import {
+  channelSupportsBalanceQuery,
+  parseChannelSettings,
+} from '../lib/channel-utils'
 import type { Channel } from '../types'
 
 /** Whether the user may read the plugin options, which only binding needs. */
@@ -83,7 +86,7 @@ export function useChannelModelFetchable(
  * are unknown, so the action stays and the server answers.
  */
 export function useChannelBalanceQueryable(
-  channel: Pick<Channel, 'type' | 'setting'>
+  channel: Pick<Channel, 'type' | 'setting' | 'base_url' | 'zhipu_telemetry'>
 ) {
   const canBind = useCanBindTaskPlugins()
   const pluginKey =
@@ -91,9 +94,8 @@ export function useChannelBalanceQueryable(
       ? parseChannelSettings(channel.setting)?.task_plugin_key
       : undefined
   const plugin = useTaskPluginOption(pluginKey)
-  return (
-    channel.type !== CHANNEL_TYPE_TASK_PLUGIN ||
-    !canBind ||
-    plugin?.balance === true
+  return channelSupportsBalanceQuery(
+    channel,
+    !canBind || plugin?.balance === true
   )
 }

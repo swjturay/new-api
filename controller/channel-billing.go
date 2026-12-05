@@ -715,7 +715,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	// CPR sync can update OtherInfo between channel cache reloads.
+	// Telemetry syncs can update OtherInfo between channel cache reloads.
 	channel, err := model.GetChannelById(id, true)
 	if err != nil {
 		common.ApiError(c, err)
@@ -723,6 +723,26 @@ func UpdateChannelBalance(c *gin.Context) {
 	}
 	if channel.ChannelInfo.IsMultiKey && channel.Type != constant.ChannelTypeTaskPlugin {
 		common.ApiErrorT(c, "Multi-key channels do not support balance queries")
+		return
+	}
+	if service.IsZhipuCodingPlanChannel(channel) {
+		_, err := service.SyncZhipuTelemetry(c.Request.Context(), channel.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		updated, err := model.GetChannelById(id, false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success":         true,
+			"message":         "",
+			"balance":         updated.Balance,
+			"balance_detail":  updated.GetBalanceDetail(),
+			"zhipu_telemetry": updated.GetZhipuTelemetry(),
+		})
 		return
 	}
 	if service.IsCPRChannelCandidate(channel) {
@@ -798,6 +818,10 @@ type channelBalanceSummary struct {
 // has queried. Once ctx ends, as when the run loses its task lease, it starts
 // no more queries and returns ctx's error.
 func updateAllChannelsBalance(ctx context.Context, report func(processed, total int)) (channelBalanceSummary, error) {
+	_, zhipuErr := service.SyncZhipuTelemetry(ctx, 0)
+	if errors.Is(zhipuErr, service.ErrZhipuSyncDisabled) {
+		zhipuErr = nil
+	}
 	var cprErr error
 	if service.IsCPRTelemetryConfigured() {
 		_, cprErr = service.SyncCPRTelemetry(ctx, 0)
@@ -852,7 +876,7 @@ func updateAllChannelsBalance(ctx context.Context, report func(processed, total 
 	if err := ctx.Err(); err != nil {
 		return summary, err
 	}
-	return summary, cprErr
+	return summary, errors.Join(zhipuErr, cprErr)
 }
 
 // UpdateAllChannelsBalance queues an update of all balances as a system task

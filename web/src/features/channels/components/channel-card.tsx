@@ -156,7 +156,8 @@ function ChannelCardComponent({
           </div>
         </StatusBadgeTypeContext.Provider>
 
-        {row.original.cpr_telemetry && renderCell('cpr')}
+        {(row.original.cpr_telemetry || row.original.zhipu_telemetry) &&
+          renderCell('cpr')}
 
         {/* Groups retain their compact, full-width footer. */}
         <div className='min-w-0'>

@@ -22,6 +22,7 @@ import { formatTimestampToDate } from '@/lib/format'
 import {
   CHANNEL_STATUS_CONFIG,
   CHANNEL_TYPES,
+  CHANNEL_TYPE_TASK_PLUGIN,
   MULTI_KEY_STATUS_CONFIG,
   RESPONSE_TIME_CONFIG,
   RESPONSE_TIME_THRESHOLDS,
@@ -32,6 +33,28 @@ import type { Channel, ChannelSettings, ChannelOtherSettings } from '../types'
 // ============================================================================
 // Channel Type Utilities
 // ============================================================================
+
+export function isZhipuCodingPlanChannel(
+  channel: Pick<Channel, 'type' | 'base_url' | 'zhipu_telemetry'>
+): boolean {
+  return (
+    channel.zhipu_telemetry != null ||
+    (channel.type === 26 &&
+      (channel.base_url === 'glm-coding-plan' ||
+        channel.base_url === 'glm-coding-plan-international'))
+  )
+}
+
+export function channelSupportsBalanceQuery(
+  channel: Pick<Channel, 'type' | 'base_url' | 'zhipu_telemetry'>,
+  taskPluginSupportsBalance = false
+): boolean {
+  return (
+    isZhipuCodingPlanChannel(channel) ||
+    channel.type !== CHANNEL_TYPE_TASK_PLUGIN ||
+    taskPluginSupportsBalance
+  )
+}
 
 /**
  * Get human-readable channel type label
@@ -646,6 +669,7 @@ export function aggregateChannelsByTag(
       const tagRow = {
         ...channel,
         cpr_telemetry: undefined,
+        zhipu_telemetry: undefined,
         key: tag,
         id: tag as unknown as number,
         tag,

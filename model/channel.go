@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -61,8 +62,9 @@ type Channel struct {
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
 
 	// cache info
-	Keys         []string             `json:"-" gorm:"-"`
-	CPRTelemetry *ChannelCPRTelemetry `json:"cpr_telemetry,omitempty" gorm:"-"`
+	Keys           []string               `json:"-" gorm:"-"`
+	ZhipuTelemetry *ChannelZhipuTelemetry `json:"zhipu_telemetry,omitempty" gorm:"-"`
+	CPRTelemetry   *ChannelCPRTelemetry   `json:"cpr_telemetry,omitempty" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
@@ -695,34 +697,43 @@ func (channel *Channel) Update() error {
 			}
 		}
 	}
-	var err error
-	if channel.OtherInfo == "" && channel.BaseURL == nil && !channel.ChannelInfo.IsMultiKey {
-		err = DB.Model(channel).Omit("key").Updates(channel).Error
-	} else {
-		// An editor can submit an old copy of other_info. Keep the current CPR
-		// snapshot, including its balance window, while applying editable fields.
-		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			lock := sqliteChannelKeyLock(channel.Id)
-			lock.Lock()
-			defer lock.Unlock()
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, channel.Id).Error; err != nil {
+			return err
 		}
-		err = DB.Transaction(func(tx *gorm.DB) error {
-			var current Channel
-			if err := lockForUpdate(tx).Select("other_info", "key", "base_url", "channel_info").First(&current, channel.Id).Error; err != nil {
-				return err
-			}
+		// GORM omits an empty ChannelInfo in a partial edit.
+		omit := []string{"key"}
+		if reflect.ValueOf(channel.ChannelInfo).IsZero() {
+			channel.ChannelInfo = current.ChannelInfo
+			omit = append(omit, "channel_info")
+		}
+		if channel.OtherInfo != "" || channel.BaseURL != nil || channel.ChannelInfo.IsMultiKey {
 			if err := channel.KeepStoredCPRTelemetry(&current); err != nil {
 				return err
 			}
-			return tx.Model(channel).Omit("key").Updates(channel).Error
-		})
+		}
+		if channel.OtherInfo != "" || current.GetZhipuTelemetry() != nil {
+			if err := channel.KeepStoredZhipuTelemetry(&current); err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.First(channel, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
+	if err == nil {
+		BumpSyncTopic(SyncTopicChannels)
 	}
-	if err != nil {
-		return err
-	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
 	return err
 }
 
@@ -921,7 +932,7 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 }
 
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
-	changed, _ := updateChannelStatus(channelId, usingKey, status, reason, nil)
+	changed, _ := updateChannelStatus(context.Background(), channelId, usingKey, status, reason, nil)
 	return changed
 }
 
@@ -931,16 +942,21 @@ func UpdateCPRChannelStatus(observed *Channel, status int, reason string) (bool,
 	if status != common.ChannelStatusEnabled && status != common.ChannelStatusAutoDisabled {
 		return false, nil
 	}
-	return updateChannelStatus(observed.Id, "", status, reason, observed)
+	return updateChannelStatus(context.Background(), observed.Id, "", status, reason, func(stored *Channel) bool {
+		current := stored.GetCPRTelemetry()
+		return stored.sameCPRIdentity(observed) && current != nil && observed.CPRTelemetry != nil &&
+			current.Status == observed.CPRTelemetry.Status && current.AccountID == observed.CPRTelemetry.AccountID &&
+			current.SyncedAt == observed.CPRTelemetry.SyncedAt
+	})
 }
 
-func updateChannelStatus(channelId int, usingKey string, status int, reason string, observed *Channel) (changed bool, err error) {
+func updateChannelStatus(ctx context.Context, channelId int, usingKey string, status int, reason string, matchesObservation func(*Channel) bool) (changed bool, err error) {
 	// A status set by hand names no key and is never an automatic disable; it
 	// reaches every node within seconds. An automatic change, a disable after a
 	// failure or the re-enable after a test of the key it used, is left to the
 	// periodic channel sync: the keys of busy channels change status often, and
 	// each bump reloads the whole channel cache on every node.
-	bump := observed != nil || usingKey == "" && status != common.ChannelStatusAutoDisabled
+	bump := matchesObservation != nil || usingKey == "" && status != common.ChannelStatusAutoDisabled
 	// Publish only after the routing abilities have been updated.
 	defer func() {
 		if changed && bump {
@@ -950,7 +966,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if common.MemoryCacheEnabled {
 		channelStatusLock.Lock()
 		defer channelStatusLock.Unlock()
-		if observed != nil {
+		if matchesObservation != nil {
 			// Reload after commit and before another local status update. Recovery
 			// must also restore the channel to group/model selection.
 			defer func() {
@@ -968,7 +984,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
 
-	if common.MemoryCacheEnabled && observed == nil {
+	if common.MemoryCacheEnabled && matchesObservation == nil {
 		channelCache, _ := CacheGetChannel(channelId)
 		if channelCache == nil {
 			return false, nil
@@ -1001,16 +1017,12 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	// stored row, keeping what another writer stores in other_info meanwhile.
 	change := func(channel *Channel) (map[string]any, error) {
 		shouldUpdateAbilities = false
-		if observed != nil {
+		if matchesObservation != nil {
 			expected := common.ChannelStatusEnabled
 			if status == common.ChannelStatusEnabled {
 				expected = common.ChannelStatusAutoDisabled
 			}
-			if channel.Status != expected || !channel.GetAutoBan() || channel.ChannelInfo.IsMultiKey || !channel.sameCPRIdentity(observed) {
-				return nil, nil
-			}
-			current := channel.GetCPRTelemetry()
-			if current == nil || observed.CPRTelemetry == nil || current.Status != observed.CPRTelemetry.Status || current.AccountID != observed.CPRTelemetry.AccountID || current.SyncedAt != observed.CPRTelemetry.SyncedAt {
+			if channel.Status != expected || !channel.GetAutoBan() || channel.ChannelInfo.IsMultiKey || !matchesObservation(channel) {
 				return nil, nil
 			}
 		}
@@ -1041,6 +1053,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 			if err != nil {
 				return nil, err
 			}
+			delete(info, channelZhipuAutoDisabledKey)
 			info["status_reason"], err = common.Marshal(reason)
 			if err != nil {
 				return nil, err
@@ -1062,7 +1075,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 		return updates, nil
 	}
 	var written bool
-	if observed == nil {
+	if matchesObservation == nil {
 		written, err = UpdateChannelOtherInfo(channelId, change)
 		if written && shouldUpdateAbilities {
 			if abilityErr := UpdateAbilityStatus(channelId, status == common.ChannelStatusEnabled); abilityErr != nil {
@@ -1077,7 +1090,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 			lock.Lock()
 			defer lock.Unlock()
 		}
-		err = DB.Transaction(func(tx *gorm.DB) error {
+		err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			locked := lockForUpdate(tx).Session(&gorm.Session{})
 			var updateErr error
 			written, updateErr = updateChannelOtherInfo(locked, channelId, change)
@@ -1178,7 +1191,32 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	var err error
+	if headerOverride == nil {
+		err = DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	} else {
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			var channels []Channel
+			if err := lockForUpdate(tx).Select("id", "header_override", "other_info").
+				Where("tag = ?", tag).Order("id").Find(&channels).Error; err != nil {
+				return err
+			}
+			for i := range channels {
+				channel := &channels[i]
+				if reflect.DeepEqual(headerOverride, channel.HeaderOverride) ||
+					!strings.Contains(channel.OtherInfo, `"zhipu_telemetry"`) {
+					continue
+				}
+				if err := channel.clearZhipuTelemetry(); err != nil {
+					return err
+				}
+				if err := tx.Model(channel).Update("other_info", channel.OtherInfo).Error; err != nil {
+					return err
+				}
+			}
+			return tx.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+		})
+	}
 	if err != nil {
 		return err
 	}

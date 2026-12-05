@@ -7888,6 +7888,26 @@
     "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "Quá trình thiết lập kiểm tra kết nối API thực tế (--verify) và chạy codex doctor cho Codex.",
     "Terminal command": "Lệnh terminal",
     "Windows PowerShell": "Windows PowerShell",
-    "macOS / Linux": "macOS / Linux"
+    "macOS / Linux": "macOS / Linux",
+    "5h Exhausted": "Hết hạn mức 5 giờ",
+    "5h Window": "Hạn mức 5 giờ",
+    "5h {{percent}}": "5 giờ {{percent}}",
+    "Auth Error": "Lỗi xác thực",
+    "Auto-linkage off": "Đã tắt tự động liên kết",
+    "Auto-linkage on": "Đã bật tự động liên kết",
+    "Credit": "Điểm tín dụng",
+    "Monthly MCP / Tools": "Hạn mức công cụ MCP hằng tháng",
+    "No matching Zhipu channels on this page": "Không có kênh Zhipu phù hợp trên trang này",
+    "Quota mode": "Chế độ hạn mức",
+    "Rate limit {{rate}} ({{requests}})": "Bị giới hạn {{rate}} ({{requests}})",
+    "Rate limits / requests (1h)": "Lượt bị giới hạn / tổng yêu cầu (1 giờ)",
+    "Subscription Quota": "Hạn mức gói đăng ký",
+    "Sync Zhipu Now": "Đồng bộ Zhipu ngay",
+    "Sync now": "Đồng bộ ngay",
+    "Token_quota": "Đơn vị token",
+    "Weekly Exhausted": "Hết hạn mức tuần",
+    "Zhipu Coding Plan details": "Chi tiết gói Zhipu Coding Plan",
+    "Zhipu on this page": "Zhipu trên trang này",
+    "Zhipu status synced": "Đã đồng bộ trạng thái Zhipu"
   }
 }

@@ -73,6 +73,11 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 				return nil, err
 			}
 		}
+		if channel.Key != key || wasMultiKey != channel.ChannelInfo.IsMultiKey {
+			if err := channel.clearZhipuTelemetry(); err != nil {
+				return nil, err
+			}
+		}
 		if channel.Key != key {
 			updates["key"], keyChanged = channel.Key, true
 		}
@@ -186,6 +191,11 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 				return err
 			}
 		}
+		if target.Key != key || wasMultiKey != target.ChannelInfo.IsMultiKey {
+			if err := target.clearZhipuTelemetry(); err != nil {
+				return err
+			}
+		}
 		statusChanged, enabled = target.Status != status, target.Status == common.ChannelStatusEnabled
 		target.Keys = nil
 		updates := map[string]any{
@@ -283,6 +293,11 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		updates := map[string]any{}
 		if channel.Key != key || !wasMultiKey && channel.ChannelInfo.IsMultiKey {
 			if err := channel.clearCPRTelemetry(); err != nil {
+				return err
+			}
+		}
+		if channel.Key != key || wasMultiKey != channel.ChannelInfo.IsMultiKey {
+			if err := channel.clearZhipuTelemetry(); err != nil {
 				return err
 			}
 		}

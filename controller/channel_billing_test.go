@@ -290,3 +290,74 @@ func TestAdvancedCustomCPRBalanceRefresh(t *testing.T) {
 		}
 	})
 }
+
+func TestZhipuCodingPlanBalanceRefresh(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	oldLogDB, oldCache := model.LOG_DB, common.MemoryCacheEnabled
+	client := service.GetHttpClient()
+	if client == nil {
+		client = http.DefaultClient
+	}
+	oldTransport := client.Transport
+	t.Cleanup(func() {
+		model.LOG_DB, common.MemoryCacheEnabled, client.Transport = oldLogDB, oldCache, oldTransport
+	})
+	model.LOG_DB, common.MemoryCacheEnabled = model.DB, false
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	t.Cleanup(service.ConfigureZhipuTelemetry)
+	t.Setenv("ZHIPU_SYNC_ENABLED", "true")
+	t.Setenv("ZHIPU_SYNC_AUTO_LINKAGE", "true")
+	service.ConfigureZhipuTelemetry()
+
+	var calls int
+	body := `{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":27}]}}`
+	client.Transport = emailHTTPTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, "https://open.bigmodel.cn/api/monitor/usage/quota/limit", r.URL.String())
+		assert.Equal(t, "plan-key", r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	ch := model.Channel{Type: constant.ChannelTypeZhipu_v4, BaseURL: new("https://bigmodel.cn/api/coding/paas/v4"),
+		Key: "plan-key", Status: common.ChannelStatusEnabled, AutoBan: new(1)}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	engine := gin.New()
+	engine.GET("/api/channel/update_balance/:id", UpdateChannelBalance)
+	refresh := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/channel/update_balance/%d", ch.Id), nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec
+	}
+	var response struct {
+		Success   bool
+		Message   string
+		Balance   *float64
+		Telemetry model.ChannelZhipuTelemetry `json:"zhipu_telemetry"`
+		Detail    model.ChannelBalanceDetail  `json:"balance_detail"`
+	}
+	require.NoError(t, common.Unmarshal(refresh().Body.Bytes(), &response))
+	assert.True(t, response.Success)
+	assert.Empty(t, response.Message)
+	require.NotNil(t, response.Balance)
+	assert.Zero(t, *response.Balance)
+	assert.Equal(t, "normal", response.Telemetry.Status)
+	require.Len(t, response.Detail.Windows, 1)
+	assert.Equal(t, 27., response.Detail.Windows[0].Used)
+
+	body = `{"data":{"limits":[]}}`
+	assert.Contains(t, refresh().Body.String(), "no usable quota windows")
+	stored, err := model.GetChannelById(ch.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, &response.Detail, stored.GetBalanceDetail())
+
+	body = `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":3,"percentage":43}]}}`
+	_, err = updateAllChannelsBalance(t.Context(), func(_, _ int) {})
+	require.NoError(t, err)
+	assert.Equal(t, 3, calls, "bulk balance refresh probes this channel once")
+	stored, err = model.GetChannelById(ch.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	assert.Zero(t, stored.Balance)
+	require.Len(t, stored.GetBalanceDetail().Windows, 1)
+	assert.Equal(t, 43., stored.GetBalanceDetail().Windows[0].Used)
+}

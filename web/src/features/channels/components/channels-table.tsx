@@ -52,7 +52,13 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getChannels, searchChannels, getGroups, getCPRStatus } from '../api'
+import {
+  getChannels,
+  searchChannels,
+  getGroups,
+  getCPRStatus,
+  getZhipuStatus,
+} from '../api'
 import {
   DEFAULT_PAGE_SIZE,
   CHANNEL_STATUS,
@@ -67,7 +73,9 @@ import {
   isTagAggregateRow,
   getChannelTypeLabel,
 } from '../lib'
+import { isZhipuCodingPlanChannel } from '../lib/channel-utils'
 import { matchesCPRFilter, type CPRFilter } from '../lib/cpr-telemetry'
+import { getZhipuFilter, type ZhipuFilter } from '../lib/zhipu-telemetry'
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
 import { ChannelPriorityContext } from './channel-priority-context'
@@ -82,6 +90,11 @@ import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
 import { CPROverview } from './cpr-overview'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { ZhipuOverview } from './zhipu-overview'
+
+type SubscriptionFilter =
+  | { provider: 'cpr'; value: CPRFilter }
+  | { provider: 'zhipu'; value: ZhipuFilter }
 
 const emptyChannels: Channel[] = []
 const route = getRouteApi('/_authenticated/channels/')
@@ -314,26 +327,55 @@ export function ChannelsTable() {
     queryKey: channelsQueryKeys.cprStatus(),
     queryFn: getCPRStatus,
   })
+  const { data: zhipuStatus } = useQuery({
+    queryKey: channelsQueryKeys.zhipuStatus(),
+    queryFn: getZhipuStatus,
+  })
   const pageChannels = data?.data?.items ?? emptyChannels
-  const hasCPR = pageChannels.some((channel) => channel.cpr_telemetry)
-  const showCPR = hasCPR || cprStatus?.configured === true
-  const [selectedCPRFilter, setCPRFilter] = useState<CPRFilter | null>(null)
-  const cprFilter = showCPR ? selectedCPRFilter : null
+  const showCPR =
+    cprStatus?.configured === true ||
+    pageChannels.some((channel) => channel.cpr_telemetry != null)
+  const showZhipu =
+    (zhipuStatus?.channel_count ?? 0) > 0 ||
+    pageChannels.some(isZhipuCodingPlanChannel)
+  const [subscriptionFilter, setSubscriptionFilter] =
+    useState<SubscriptionFilter | null>(null)
+  const cprFilter =
+    showCPR && subscriptionFilter?.provider === 'cpr'
+      ? subscriptionFilter.value
+      : null
+  const zhipuFilter =
+    showZhipu && subscriptionFilter?.provider === 'zhipu'
+      ? subscriptionFilter.value
+      : null
+  const hasSubscriptionFilter = cprFilter != null || zhipuFilter != null
 
-  // Apply tag aggregation if tag mode is enabled
   const channels = useMemo(() => {
-    const rawChannels = cprFilter
-      ? pageChannels.filter((channel) =>
-          matchesCPRFilter(channel.cpr_telemetry, cprFilter)
-        )
-      : pageChannels
+    let rawChannels = pageChannels
+    if (cprFilter) {
+      rawChannels = pageChannels.filter((channel) =>
+        matchesCPRFilter(channel.cpr_telemetry, cprFilter)
+      )
+    } else if (zhipuFilter) {
+      rawChannels = pageChannels.filter(
+        (channel) => getZhipuFilter(channel.zhipu_telemetry) === zhipuFilter
+      )
+    }
 
     if (enableTagMode && rawChannels.length > 0) {
       return aggregateChannelsByTag(rawChannels)
     }
 
     return rawChannels
-  }, [pageChannels, enableTagMode, cprFilter])
+  }, [pageChannels, enableTagMode, cprFilter, zhipuFilter])
+
+  let emptyDescription = t(
+    'No channels available. Create your first channel to get started.'
+  )
+  if (cprFilter) emptyDescription = t('No matching CPR channels on this page')
+  else if (zhipuFilter) {
+    emptyDescription = t('No matching Zhipu channels on this page')
+  }
 
   const totalCount = data?.data?.total || 0
   const typeCounts = data?.data?.type_counts
@@ -348,7 +390,7 @@ export function ChannelsTable() {
   const sortDesc = sorting[0]?.desc ?? true
   const [reorderEnabled, setReorderEnabled] = useState(false)
   const canReorder =
-    !cprFilter &&
+    !hasSubscriptionFilter &&
     sortField === 'priority' &&
     !enableTagMode &&
     hasPermission(user, 'channel', 'write')
@@ -398,7 +440,7 @@ export function ChannelsTable() {
   // Reuse the same handle cell in the table and channel cards.
   const baseColumns = useChannelsColumns({
     enableSelection: batchMode,
-    showCPR: hasCPR,
+    showSubscriptionQuota: showCPR || showZhipu,
   })
   const columns = useMemo<ColumnDef<Channel>[]>(
     () =>
@@ -523,7 +565,7 @@ export function ChannelsTable() {
 
   return (
     <ChannelPriorityContext.Provider value={dragControls}>
-      {!cprFilter &&
+      {!hasSubscriptionFilter &&
         priorityActionContainer &&
         createPortal(
           <ChannelPriorityModeToggle
@@ -550,7 +592,19 @@ export function ChannelsTable() {
           <CPROverview
             channels={pageChannels}
             filter={cprFilter}
-            onChange={setCPRFilter}
+            onChange={(value) =>
+              setSubscriptionFilter(value ? { provider: 'cpr', value } : null)
+            }
+          />
+        )}
+        {showZhipu && (
+          <ZhipuOverview
+            channels={pageChannels}
+            status={zhipuStatus}
+            filter={zhipuFilter}
+            onChange={(value) =>
+              setSubscriptionFilter(value ? { provider: 'zhipu', value } : null)
+            }
           />
         )}
         <DataTablePage
@@ -559,13 +613,7 @@ export function ChannelsTable() {
           isLoading={isLoading}
           isFetching={isFetching}
           emptyTitle={t('No Channels Found')}
-          emptyDescription={
-            cprFilter
-              ? t('No matching CPR channels on this page')
-              : t(
-                  'No channels available. Create your first channel to get started.'
-                )
-          }
+          emptyDescription={emptyDescription}
           skeletonKeyPrefix='channel-skeleton'
           enableCardView
           viewMode={viewMode}

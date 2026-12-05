@@ -7888,6 +7888,26 @@
     "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "При настройке проверяется подключение к API (--verify). Для Codex также запускается codex doctor.",
     "Terminal command": "Команда для терминала",
     "Windows PowerShell": "Windows PowerShell",
-    "macOS / Linux": "macOS / Linux"
+    "macOS / Linux": "macOS / Linux",
+    "5h Exhausted": "Лимит на 5 ч исчерпан",
+    "5h Window": "Лимит на 5 ч",
+    "5h {{percent}}": "5 ч {{percent}}",
+    "Auth Error": "Ошибка аутентификации",
+    "Auto-linkage off": "Автоуправление выключено",
+    "Auto-linkage on": "Автоуправление включено",
+    "Credit": "Кредиты",
+    "Monthly MCP / Tools": "Месячный лимит инструментов MCP",
+    "No matching Zhipu channels on this page": "На этой странице нет подходящих каналов Zhipu",
+    "Quota mode": "Режим квоты",
+    "Rate limit {{rate}} ({{requests}})": "Отклонено {{rate}} ({{requests}})",
+    "Rate limits / requests (1h)": "Сверх лимита / всего запросов (1 ч)",
+    "Subscription Quota": "Квота подписки",
+    "Sync Zhipu Now": "Синхронизировать Zhipu",
+    "Sync now": "Синхронизировать",
+    "Token_quota": "Токены",
+    "Weekly Exhausted": "Недельный лимит исчерпан",
+    "Zhipu Coding Plan details": "Сведения о тарифе Zhipu Coding Plan",
+    "Zhipu on this page": "Zhipu на этой странице",
+    "Zhipu status synced": "Статус Zhipu синхронизирован"
   }
 }

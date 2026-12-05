@@ -53,6 +53,9 @@ import type {
   SearchChannelsParams,
   SearchChannelsResponse,
   TagOperationParams,
+  ZhipuChannelSyncResult,
+  ZhipuStatus,
+  ZhipuSyncSummary,
 } from './types'
 
 const channelActionConfig = (
@@ -63,11 +66,11 @@ const channelActionConfig = (
   skipErrorHandler: true,
 })
 
-type CPRResponse<T> = { success: boolean; data: T }
+type ChannelTelemetryResponse<T> = { success: boolean; data: T }
 
 export async function getCPRStatus() {
   const response = await api.get<
-    CPRResponse<{
+    ChannelTelemetryResponse<{
       configured: boolean
       auto_linkage: boolean
       interval_seconds: number
@@ -80,7 +83,7 @@ export async function getCPRStatus() {
 
 export async function syncAllCPRChannels() {
   const response = await api.post<
-    CPRResponse<{
+    ChannelTelemetryResponse<{
       enabled: boolean
       synced: number
       auto_disabled: number
@@ -95,13 +98,36 @@ export async function syncAllCPRChannels() {
 
 export async function syncCPRChannel(id: number) {
   const response = await api.post<
-    CPRResponse<{
+    ChannelTelemetryResponse<{
       channel_id: number
       status: number
       cpr_telemetry: ChannelCPRTelemetry
       balance_detail?: ChannelBalanceDetail
     }>
   >(`/api/channel/${id}/cpr/sync`)
+  return requireServerSuccess(response.data).data
+}
+
+export async function getZhipuStatus(): Promise<ZhipuStatus> {
+  const response = await api.get<ChannelTelemetryResponse<ZhipuStatus>>(
+    '/api/channel/zhipu/status'
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function syncZhipuChannels(): Promise<ZhipuSyncSummary> {
+  const response = await api.post<ChannelTelemetryResponse<ZhipuSyncSummary>>(
+    '/api/channel/zhipu/sync'
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function syncChannelZhipu(
+  id: number
+): Promise<ZhipuChannelSyncResult> {
+  const response = await api.post<
+    ChannelTelemetryResponse<ZhipuChannelSyncResult>
+  >(`/api/channel/${id}/zhipu/sync`)
   return requireServerSuccess(response.data).data
 }
 

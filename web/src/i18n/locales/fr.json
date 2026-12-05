@@ -7888,6 +7888,26 @@
     "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "La configuration vérifie la connexion à l’API (--verify) et exécute codex doctor pour Codex.",
     "Terminal command": "Commande à exécuter",
     "Windows PowerShell": "Windows PowerShell",
-    "macOS / Linux": "macOS / Linux"
+    "macOS / Linux": "macOS / Linux",
+    "5h Exhausted": "Quota 5 h épuisé",
+    "5h Window": "Quota sur 5 h",
+    "5h {{percent}}": "5 h {{percent}}",
+    "Auth Error": "Erreur d’authentification",
+    "Auto-linkage off": "Gestion auto désactivée",
+    "Auto-linkage on": "Gestion auto activée",
+    "Credit": "Crédits",
+    "Monthly MCP / Tools": "Quota mensuel des outils MCP",
+    "No matching Zhipu channels on this page": "Aucun canal Zhipu correspondant sur cette page",
+    "Quota mode": "Mode de quota",
+    "Rate limit {{rate}} ({{requests}})": "Limitation {{rate}} ({{requests}})",
+    "Rate limits / requests (1h)": "Requêtes limitées / total (1 h)",
+    "Subscription Quota": "Quota d’abonnement",
+    "Sync Zhipu Now": "Synchroniser Zhipu",
+    "Sync now": "Synchroniser",
+    "Token_quota": "Jetons",
+    "Weekly Exhausted": "Quota hebdo épuisé",
+    "Zhipu Coding Plan details": "Détails du forfait Zhipu Coding Plan",
+    "Zhipu on this page": "Zhipu sur cette page",
+    "Zhipu status synced": "État Zhipu synchronisé"
   }
 }

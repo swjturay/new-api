@@ -195,7 +195,7 @@ func balanceErrorText(err error, key string) string {
 // balances and disables what has none left, when the channel's automatic
 // disabling is on: the channel, or a multi-key plugin channel's empty keys.
 func updateBalanceInRun(channel *model.Channel) {
-	if service.IsCPRChannelCandidate(channel) {
+	if service.IsZhipuCodingPlanChannel(channel) || service.IsCPRChannelCandidate(channel) {
 		return
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {

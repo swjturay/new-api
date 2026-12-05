@@ -7888,6 +7888,26 @@
     "Setup checks live API connectivity (--verify) and runs codex doctor for Codex.": "設定時に API の接続を実際に確認し（--verify）、Codex では codex doctor を実行します。",
     "Terminal command": "ターミナルコマンド",
     "Windows PowerShell": "Windows PowerShell",
-    "macOS / Linux": "macOS / Linux"
+    "macOS / Linux": "macOS / Linux",
+    "5h Exhausted": "5時間枠を使い切りました",
+    "5h Window": "5時間枠",
+    "5h {{percent}}": "5時間 {{percent}}",
+    "Auth Error": "認証エラー",
+    "Auto-linkage off": "自動連動オフ",
+    "Auto-linkage on": "自動連動オン",
+    "Credit": "クレジット",
+    "Monthly MCP / Tools": "MCPツールの月間枠",
+    "No matching Zhipu channels on this page": "このページに該当するZhipuチャネルはありません",
+    "Quota mode": "割り当て方式",
+    "Rate limit {{rate}} ({{requests}})": "レート制限率 {{rate}}（{{requests}}）",
+    "Rate limits / requests (1h)": "レート制限回数 / リクエスト数（1時間）",
+    "Subscription Quota": "サブスクリプション枠",
+    "Sync Zhipu Now": "Zhipuを今すぐ同期",
+    "Sync now": "今すぐ同期",
+    "Token_quota": "トークン",
+    "Weekly Exhausted": "週間枠を使い切りました",
+    "Zhipu Coding Plan details": "Zhipu Coding Planの詳細",
+    "Zhipu on this page": "このページのZhipu",
+    "Zhipu status synced": "Zhipuのステータスを同期しました"
   }
 }

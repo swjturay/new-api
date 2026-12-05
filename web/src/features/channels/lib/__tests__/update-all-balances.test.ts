@@ -73,7 +73,7 @@ function progressOf(status: string, processed: number, error = '') {
   }
 }
 
-test('a started update reloads the list as channels are queried and reports the end', async () => {
+test('a started update reloads the list during progress and both overviews at completion', async () => {
   const get = serve(
     {
       success: true,
@@ -108,7 +108,13 @@ test('a started update reloads the list as channels are queried and reports the 
   expect(invalidate).toHaveBeenCalledTimes(1)
 
   await vi.advanceTimersByTimeAsync(5_000)
-  expect(invalidate).toHaveBeenCalledTimes(2)
+  expect(invalidate).toHaveBeenCalledTimes(4)
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: channelsQueryKeys.zhipuStatus(),
+  })
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: channelsQueryKeys.cprStatus(),
+  })
   expect(success).toHaveBeenLastCalledWith('All balances updated')
 
   await vi.advanceTimersByTimeAsync(30_000)
@@ -135,7 +141,11 @@ test('an update already running is reported and followed until it fails', async 
   expect(onSuccess).not.toHaveBeenCalled()
 
   await vi.advanceTimersByTimeAsync(5_000)
-  expect(invalidate).toHaveBeenCalledOnce()
+  expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+    channelsQueryKeys.lists(),
+    channelsQueryKeys.zhipuStatus(),
+    channelsQueryKeys.cprStatus(),
+  ])
   expect(error).toHaveBeenCalledWith('Balance update failed', {
     description: 'context canceled',
   })

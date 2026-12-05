@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -472,4 +475,281 @@ func TestCPRStatusUsesLockedRowAndUpdatesRouting(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.status, stored.Status)
 	}
+}
+
+func TestZhipuRelayQuotaRefresh(t *testing.T) {
+	db := useProviderPluginDatabase(t)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.SystemTask{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.Log{}, &model.SystemTask{})) })
+	previous := zhipu
+	t.Cleanup(func() { zhipu = previous })
+	t.Setenv("ZHIPU_SYNC_ENABLED", "true")
+	t.Setenv("ZHIPU_SYNC_AUTO_LINKAGE", "true")
+	ConfigureZhipuTelemetry()
+	for _, tc := range []struct {
+		code, message    string
+		frequency, quota bool
+	}{
+		{"1302", "quota", true, false},
+		{"1303", "quota", true, false},
+		{"1305", "quota", true, false},
+		{"429", "您的账户已达到速率限制，请您控制请求频率", true, false},
+		{"429", "rate_limit_exceeded", true, false},
+		{"1308", "rate limit exceeded", false, true},
+		{"1309", "", false, true},
+		{"1310", "", false, true},
+		{"1113", "rate limit exceeded", false, true},
+		{"429", "周额度已用尽", false, true},
+		{"429", "upstream returned an error", false, false},
+	} {
+		frequency, quota := zhipuRelayLimitSignals(tc.code, "", tc.message)
+		assert.Equal(t, tc.frequency, frequency, tc)
+		assert.Equal(t, tc.quota, quota, tc)
+	}
+
+	ch := model.Channel{Type: constant.ChannelTypeZhipu_v4, BaseURL: new("https://api.z.ai/api/coding/paas/v4"),
+		Key: "private-fixture", Name: "glm", Group: "default", Models: "glm", AutoBan: new(1)}
+	require.NoError(t, ch.Insert())
+	require.NoError(t, db.Create(&model.Log{ChannelId: ch.Id, Type: model.LogTypeConsume, CreatedAt: time.Now().Unix()}).Error)
+	for _, code := range []string{"1302", "1303", "1305"} {
+		require.NoError(t, db.Create(&model.Log{ChannelId: ch.Id, Type: model.LogTypeError, Content: code, CreatedAt: time.Now().Unix()}).Error)
+	}
+
+	originalTransport := httpClient.Transport
+	t.Cleanup(func() { httpClient.Transport = originalTransport })
+	body := `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"percentage":100}]}}`
+	calls := 0
+	httpClient.Transport = cprTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, "api.z.ai", r.URL.Host)
+		assert.Equal(t, ch.Key, r.Header.Get("Authorization"))
+		deadline, ok := r.Context().Deadline()
+		assert.True(t, ok)
+		assert.LessOrEqual(t, time.Until(deadline), zhipuProbeTimeout)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	channelErr := types.ChannelError{ChannelId: ch.Id, ChannelType: ch.Type, UsingKey: ch.Key, AutoBan: true}
+	autoDisable, errorLog := common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = autoDisable, errorLog })
+	common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = true, false
+	disableCodes := operation_setting.AutomaticDisableStatusCodesToString()
+	t.Cleanup(func() { require.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString(disableCodes)) })
+	require.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString("429"))
+	frequencyError := types.WithOpenAIError(types.OpenAIError{Code: 1302, Message: "quota unavailable"}, http.StatusTooManyRequests)
+	require.True(t, ShouldDisableChannel(frequencyError))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ProcessChannelError(c, channelErr, frequencyError, nil)
+	stored, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	assert.Zero(t, calls)
+	channelErr.UsingKey = "rotated-old-key"
+	require.False(t, handleZhipuRelayQuota(channelErr))
+	assert.Zero(t, calls)
+	channelErr.UsingKey = ch.Key
+	require.True(t, handleZhipuRelayQuota(channelErr))
+	assert.Equal(t, 1, calls)
+
+	stored, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+	telemetry := stored.GetZhipuTelemetry()
+	require.NotNil(t, telemetry)
+	assert.Equal(t, "quota_weekly_exhausted", telemetry.Status)
+	assert.Equal(t, int64(4), telemetry.Requests1h)
+	assert.Equal(t, int64(3), telemetry.RateLimit1h)
+	var ability model.Ability
+	require.NoError(t, db.Where("channel_id = ?", ch.Id).First(&ability).Error)
+	assert.False(t, ability.Enabled)
+
+	stale := *stored
+	stale.Key = "stale-key"
+	olderRecovery := &model.ChannelZhipuTelemetry{
+		Status: "normal", SyncedAt: telemetry.SyncedAt + 1,
+		ObservedAtUnixNano: telemetry.ObservedAtUnixNano - 1,
+	}
+	newerRecovery := *olderRecovery
+	newerRecovery.ObservedAtUnixNano = telemetry.ObservedAtUnixNano + 1
+	outcome, err := model.CommitZhipuObservation(context.Background(), &stale, &newerRecovery,
+		common.ChannelStatusEnabled, "Zhipu stale credentials")
+	require.NoError(t, err)
+	assert.False(t, outcome.Written)
+	outcome, err = model.CommitZhipuObservation(context.Background(), stored, olderRecovery,
+		common.ChannelStatusEnabled, "Zhipu stale recovery")
+	require.NoError(t, err)
+	assert.False(t, outcome.Written)
+
+	abilityError := errors.New("ability update failed")
+	const failAbility = "test:zhipu-ability-update-failure"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(failAbility, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*model.Ability); ok {
+			_ = tx.AddError(abilityError)
+		}
+	}))
+	_, err = model.CommitZhipuObservation(context.Background(), stored, &newerRecovery,
+		common.ChannelStatusEnabled, "Zhipu quota recovered")
+	require.NoError(t, db.Callback().Update().Remove(failAbility))
+	require.ErrorIs(t, err, abilityError)
+	stored, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, telemetry, stored.GetZhipuTelemetry())
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+	assert.Equal(t, "Zhipu Coding Plan quota_weekly_exhausted", stored.GetBalanceDetail().Error)
+	require.NoError(t, db.Where("channel_id = ?", ch.Id).First(&ability).Error)
+	assert.False(t, ability.Enabled)
+
+	for _, limits := range []string{
+		`[]`,
+		`[{"type":"TOKENS_LIMIT","unit":3,"percentage":42},{"type":"TOKENS_LIMIT","unit":6,"percentage":"NaN"}]`,
+		`[{"type":"TOKENS_LIMIT","unit":3,"percentage":42},{"type":"TOKENS_LIMIT","unit":6,"percentage":101}]`,
+		`[{"type":"TOKENS_LIMIT","unit":3,"percentage":42},{"type":"TOKENS_LIMIT","unit":9,"percentage":42}]`,
+		`[{"type":"CREDIT_LIMIT","unit":3,"percentage":42},{"type":"CREDIT_LIMIT","unit":3,"percentage":42}]`,
+	} {
+		body = `{"data":{"limits":` + limits + `}}`
+		_, err = SyncZhipuTelemetry(context.Background(), ch.Id)
+		assert.Error(t, err, limits)
+		stored, err = model.GetChannelById(ch.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, telemetry, stored.GetZhipuTelemetry(), limits)
+		assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status, limits)
+	}
+
+	body = `{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":42}]}}`
+	assert.False(t, handleZhipuRelayQuota(channelErr))
+	stored, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	require.NoError(t, db.Where("channel_id = ?", ch.Id).First(&ability).Error)
+	assert.True(t, ability.Enabled)
+
+	require.True(t, model.UpdateChannelStatus(ch.Id, ch.Key, common.ChannelStatusAutoDisabled, "inference endpoint error"))
+	summary, err := SyncZhipuTelemetry(context.Background(), ch.Id)
+	require.NoError(t, err)
+	assert.Zero(t, summary.AutoEnabled)
+	stored, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+	assert.Equal(t, "inference endpoint error", stored.GetOtherInfo()["status_reason"])
+
+	for _, override := range []string{
+		`{"Authorization":"Bearer different-fixture"}`,
+		`{" authorization ":"Bearer {api_key}"}`,
+		`{"BigModel-Organization":"{client_header:X-Organization}"}`,
+		`{"bigmodel-project":"{client_header:X-Project}"}`,
+	} {
+		edit := model.Channel{Id: ch.Id, HeaderOverride: &override}
+		require.NoError(t, edit.Update())
+		assert.Nil(t, edit.GetZhipuTelemetry())
+		before := calls
+		_, err := SyncZhipuTelemetry(context.Background(), ch.Id)
+		assert.ErrorIs(t, err, ErrZhipuUnmatched)
+		assert.Equal(t, before, calls)
+	}
+
+	require.True(t, model.UpdateChannelStatus(ch.Id, "", common.ChannelStatusEnabled, "manual"))
+	edit := model.Channel{Id: ch.Id, HeaderOverride: new(""), Tag: new("zhipu-fixture")}
+	require.NoError(t, edit.Update())
+	_, err = SyncZhipuTelemetry(context.Background(), ch.Id)
+	require.NoError(t, err)
+	require.NoError(t, model.EditChannelByTag("zhipu-fixture", nil, nil, nil, nil, nil, nil, nil, new(`{"bigmodel-organization":"new-org"}`)))
+	stored, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Nil(t, stored.GetZhipuTelemetry())
+	assert.Nil(t, stored.GetBalanceDetail())
+	logDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	logConn, err := logDB.DB()
+	require.NoError(t, err)
+	require.NoError(t, logConn.Close())
+	model.LOG_DB = logDB
+	body = `{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":6,"percentage":100}]}}`
+	summary, err = SyncZhipuTelemetry(context.Background(), 0)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, summary.Synced)
+	assert.Equal(t, 1, summary.AutoDisabled)
+	assert.Equal(t, []string{"failed to read Zhipu channel log counts"}, summary.Errors)
+	stored, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+	if snapshot := stored.GetZhipuTelemetry(); assert.NotNil(t, snapshot) {
+		assert.Zero(t, snapshot.Requests1h)
+		assert.Equal(t, "quota_weekly_exhausted", snapshot.Status)
+	}
+}
+
+type zhipuWaitContext struct {
+	context.Context
+	waiting chan<- struct{}
+}
+
+func (ctx zhipuWaitContext) Done() <-chan struct{} {
+	select {
+	case ctx.waiting <- struct{}{}:
+	default:
+	}
+	return ctx.Context.Done()
+}
+
+func TestZhipuSharedProbeSurvivesCallerCancellation(t *testing.T) {
+	useProviderPluginDatabase(t)
+	ch := model.Channel{Type: constant.ChannelTypeZhipu_v4, BaseURL: new("glm-coding-plan"), Key: "fixture-key"}
+	require.NoError(t, ch.Insert())
+	s := &zhipuSync{slots: make(chan struct{}, 1)}
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	releaseProbe := sync.OnceFunc(func() { close(release) })
+	defer releaseProbe()
+	var calls atomic.Int32
+	oldTransport := httpClient.Transport
+	t.Cleanup(func() { httpClient.Transport = oldTransport })
+	httpClient.Transport = cprTransport(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-release:
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
+				`{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":42}]}}`))}, nil
+		}
+	})
+
+	firstCtx, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := s.probe(firstCtx, &ch, zhipuLogCounts{})
+		first <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("probe did not start")
+	}
+	waiting := make(chan struct{}, 1)
+	go func() {
+		_, err := s.probe(zhipuWaitContext{Context: ctx, waiting: waiting}, &ch, zhipuLogCounts{})
+		second <- err
+	}()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("second caller did not join the probe")
+	}
+	cancelFirst()
+	select {
+	case err := <-first:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-ctx.Done():
+		t.Fatal("first caller did not stop waiting")
+	}
+	releaseProbe()
+	require.NoError(t, <-second)
+	assert.Equal(t, int32(1), calls.Load())
+	stored, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.GetZhipuTelemetry())
+	assert.Equal(t, "normal", stored.GetZhipuTelemetry().Status)
 }

@@ -52,6 +52,7 @@ import type { ChannelTestResponse, CopyChannelParams } from '../types'
 export const channelsQueryKeys = {
   all: ['channels'] as const,
   cprStatus: () => [...channelsQueryKeys.all, 'cpr-status'] as const,
+  zhipuStatus: () => [...channelsQueryKeys.all, 'zhipu-status'] as const,
   defaultBaseURLs: () =>
     [...channelsQueryKeys.all, 'default_base_urls'] as const,
   lists: () => [...channelsQueryKeys.all, 'list'] as const,
@@ -669,8 +670,8 @@ const followedBalanceUpdates = new Set<string>()
 
 /**
  * Follows an update of all balances until it ends. The list reloads whenever
- * more channels have been queried and once more at the end, which is then
- * reported. A failed progress check stops following after one last reload.
+ * more channels have been queried. The list and both telemetry overviews
+ * reload at completion. A failed progress check triggers one last list reload.
  */
 async function followBalanceUpdate(
   taskId: string,
@@ -697,6 +698,14 @@ async function followBalanceUpdate(
     if (ended || processed > reloadedAt) {
       reloadedAt = processed
       void reloadList()
+    }
+    if (ended) {
+      void queryClient?.invalidateQueries({
+        queryKey: channelsQueryKeys.zhipuStatus(),
+      })
+      void queryClient?.invalidateQueries({
+        queryKey: channelsQueryKeys.cprStatus(),
+      })
     }
     if (task.status === 'succeeded') {
       toast.success(i18next.t('All balances updated'))

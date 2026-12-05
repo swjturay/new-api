@@ -95,6 +95,103 @@ export const channelCPRTelemetrySchema = z.object({
 
 export type ChannelCPRTelemetry = z.infer<typeof channelCPRTelemetrySchema>
 
+export interface ZhipuQuotaWindow {
+  used_percent: number
+  used?: number | null
+  limit?: number | null
+  remaining?: number | null
+  reset_at?: number
+  reset_at_display?: string
+}
+
+export interface ZhipuMCPUsageDetail {
+  model_code: string
+  usage: number
+}
+
+export interface ZhipuMCPWindow {
+  used_percent: number
+  used: number
+  limit: number
+  remaining: number
+  reset_at?: number
+  reset_at_display?: string
+  usage_details?: ZhipuMCPUsageDetail[]
+}
+
+export interface ChannelZhipuTelemetry {
+  plan_level: string
+  quota_mode: string // 'credit' | 'token'
+  status: string // 'normal' | 'quota_5h_exhausted' | 'quota_weekly_exhausted' | 'auth_error' | 'error'
+  window_5h?: ZhipuQuotaWindow | null
+  window_weekly?: ZhipuQuotaWindow | null
+  window_monthly?: ZhipuMCPWindow | null
+  requests_1h: number
+  rate_limit_1h: number
+  rate_limit_rate_1h?: number | null
+  synced_at: number
+  sync_error?: string
+}
+
+export interface ZhipuStatus {
+  configured: boolean
+  enabled: boolean
+  auto_linkage: boolean
+  interval_seconds: number
+  channel_count: number
+  last_synced_at: number
+  last_error: string
+}
+
+export interface ZhipuSyncSummary {
+  enabled: boolean
+  synced: number
+  auto_disabled: number
+  auto_enabled: number
+  unmatched: number
+  synced_at: number
+  errors: string[]
+}
+
+export interface ZhipuChannelSyncResult {
+  channel_id: number
+  status: number
+  zhipu_telemetry: ChannelZhipuTelemetry | null
+  balance_detail: ChannelBalanceDetail | null
+}
+
+const zhipuQuotaWindowSchema = z.object({
+  used_percent: z.number(),
+  used: z.number().nullish(),
+  limit: z.number().nullish(),
+  remaining: z.number().nullish(),
+  reset_at: z.number().optional(),
+  reset_at_display: z.string().optional(),
+})
+
+const channelZhipuTelemetrySchema = z.object({
+  plan_level: z.string(),
+  quota_mode: z.string(),
+  status: z.string(),
+  window_5h: zhipuQuotaWindowSchema.nullish(),
+  window_weekly: zhipuQuotaWindowSchema.nullish(),
+  window_monthly: zhipuQuotaWindowSchema
+    .extend({
+      used: z.number(),
+      limit: z.number(),
+      remaining: z.number(),
+      usage_details: z
+        .array(z.object({ model_code: z.string(), usage: z.number() }))
+        .optional(),
+    })
+    .nullish(),
+  requests_1h: z.number(),
+  rate_limit_1h: z.number(),
+  rate_limit_rate_1h: z.number().nullish(),
+  synced_at: z.number(),
+  sync_error: z.string().optional(),
+}) satisfies z.ZodType<ChannelZhipuTelemetry>
+
 export const channelSchema = z.object({
   id: z.number(),
   type: z.number(),
@@ -113,6 +210,7 @@ export const channelSchema = z.object({
   balance_updated_time: z.number(),
   balance_detail: channelBalanceDetailSchema.nullish(),
   cpr_telemetry: channelCPRTelemetrySchema.nullish(),
+  zhipu_telemetry: channelZhipuTelemetrySchema.nullish(),
   models: z.string().default(''),
   group: z.string().default('default'),
   used_quota: z.number().default(0),
@@ -285,6 +383,7 @@ export interface ChannelBalanceResponse {
   balance?: number
   balance_detail?: ChannelBalanceDetail | null
   cpr_telemetry?: ChannelCPRTelemetry | null
+  zhipu_telemetry?: ChannelZhipuTelemetry | null
   currency?: string
   raw_response?: string
 }

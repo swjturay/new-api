@@ -73,6 +73,7 @@ func parseStatusFilter(statusParam string) int {
 func clearChannelInfo(channel *model.Channel) {
 	channel.BalanceDetail = channel.GetBalanceDetail()
 	channel.CPRTelemetry = channel.GetCPRTelemetry()
+	channel.ZhipuTelemetry = channel.GetZhipuTelemetry()
 	if channel.ChannelInfo.IsMultiKey {
 		channel.ChannelInfo.MultiKeyDisabledReason = nil
 		channel.ChannelInfo.MultiKeyDisabledTime = nil
@@ -861,6 +862,10 @@ func AddChannel(c *gin.Context) {
 	}
 
 	if err := addChannelRequest.Channel.KeepStoredCPRTelemetry(nil); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := addChannelRequest.Channel.KeepStoredZhipuTelemetry(nil); err != nil {
 		common.ApiError(c, err)
 		return
 	}

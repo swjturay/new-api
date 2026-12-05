@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -97,13 +100,25 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 			message = err.Error()
 		}
 		checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
-		if checkCPR || disable {
+		checkZhipu := channelError.ChannelType == constant.ChannelTypeZhipu_v4 && RelayErrorSource(err) == "upstream"
+		frequency, quota := false, false
+		if checkZhipu {
+			frequency, quota = zhipuRelayLimitSignals(code, upstream.Type, message)
+		}
+		checkZhipuQuota := quota && !channelError.IsMultiKey && zhipu.enabled && zhipu.autoLinkage
+		if !frequency && (checkCPR || checkZhipuQuota || disable) {
 			reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 			gopool.Go(func() {
+				if checkZhipuQuota && handleZhipuRelayQuota(channelError) {
+					return
+				}
 				if checkCPR && refreshCPRAfterQuotaError(channelError.ChannelId, code, upstream.Type, message) {
 					return
 				}
 				if disable {
+					if checkZhipu {
+						reason = zhipuRedactor(channelError.UsingKey).Replace(reason)
+					}
 					DisableChannel(channelError, reason)
 				}
 			})
@@ -111,6 +126,37 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 
 	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
+}
+
+// Zhipu can return the same HTTP status for provider overload and an
+// exhausted subscription window. The provider code takes precedence over text.
+func zhipuRelayLimitSignals(code, kind, message string) (frequency, quota bool) {
+	switch strings.TrimSpace(code) {
+	case "1302", "1303", "1305":
+		return true, false
+	case "1308", "1309", "1310", "1113":
+		return false, true
+	}
+	text := strings.ToLower(strings.Join([]string{code, kind, message}, " "))
+	frequency = slices.ContainsFunc([]string{
+		"速率限制", "请求频率", "访问频率", "访问量过大", "too many requests",
+		"rate limit", "rate_limit_exceeded", "overloaded",
+	}, func(marker string) bool { return strings.Contains(text, marker) })
+	quota = !frequency && slices.ContainsFunc([]string{
+		"额度", "已用尽", "用完", "quota", "usage limit", "insufficient",
+	}, func(marker string) bool { return strings.Contains(text, marker) })
+	return frequency, quota
+}
+
+func handleZhipuRelayQuota(channelError types.ChannelError) bool {
+	s := zhipu
+	if !s.enabled || !s.autoLinkage {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), zhipuLogReadTimeout+zhipuProbeTimeout)
+	defer cancel()
+	result, err := s.sync(ctx, channelError.ChannelId, &channelError.UsingKey)
+	return err == nil && result.quotaHandled
 }
 
 // RecordRelayErrorLog writes the error log of a failed relay request when
