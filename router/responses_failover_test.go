@@ -41,6 +41,15 @@ func responsesPrelude(id string) string {
 		"event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\"}\n\n"
 }
 
+func largeResponsesPrelude(id string) string {
+	filler := strings.Repeat("x", 52<<10)
+	return ": heartbeat\r\n\r\n" +
+		fmt.Sprintf("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":%q},\"metadata\":%q}\n\n", id, filler) +
+		fmt.Sprintf("event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"metadata\":%q}\n\n", filler) +
+		fmt.Sprintf("event: response.metadata\ndata: {\"type\":\"response.metadata\",\"metadata\":%q}\n\n", filler) +
+		fmt.Sprintf("event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\",\"rate_limits\":%q}\n\n", filler)
+}
+
 func responsesAnswer(id string) string {
 	return responsesPrelude(id) + "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n" +
 		fmt.Sprintf("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", fmt.Sprintf(answerObject, id))
@@ -172,6 +181,51 @@ func TestResponsesPreludeFailover(t *testing.T) {
 			w = h.request(tc.path, body, relayTestToken)
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.Equal(t, []string{"ch-0.invalid", "ch-1.invalid", "ch-1.invalid"}, calls)
+		})
+	}
+}
+
+func TestLargeResponsesPreludeFailoverSwitchesChannels(t *testing.T) {
+	for _, tc := range []struct {
+		path     string
+		body     string
+		expected string
+	}{
+		{
+			path:     "/v1/responses",
+			body:     `{"model":"gpt-4o","stream":true,"input":"hello"}`,
+			expected: "event: response.completed",
+		},
+		{
+			path:     "/v1/chat/completions",
+			body:     `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hello"}]}`,
+			expected: "data: [DONE]",
+		},
+		{
+			path:     "/v1/messages",
+			body:     `{"model":"gpt-4o","stream":true,"max_tokens":50,"messages":[{"role":"user","content":"hello"}]}`,
+			expected: "event: message_stop",
+		},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			h := newResponsesTestGateway(t, 2)
+			var calls []string
+			h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Host)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if r.URL.Host == "ch-0.invalid" {
+					io.WriteString(w, largeResponsesPrelude("failed-id")+capacityFrame)
+					return
+				}
+				io.WriteString(w, responsesAnswer(h.session))
+			})
+
+			w := h.request(tc.path, tc.body, relayTestToken)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, []string{"ch-0.invalid", "ch-1.invalid"}, calls)
+			assert.NotContains(t, w.Body.String(), "failed-id")
+			assert.NotContains(t, w.Body.String(), "overloaded")
+			assert.Contains(t, w.Body.String(), tc.expected)
 		})
 	}
 }
@@ -332,8 +386,8 @@ func TestResponsesPreludeCommitBoundary(t *testing.T) {
 		name, path, prefix string
 		stream, retry      bool
 	}{
-		{"exactly 64 KiB", "/responses", ":" + strings.Repeat("x", 65536-3) + "\n\n", true, true},
-		{"over 64 KiB", "/responses", ":" + strings.Repeat("x", 65537-3) + "\n\n", true, false},
+		{"exactly 1 MiB", "/responses", ":" + strings.Repeat("x", (1<<20)-3) + "\n\n", true, true},
+		{"over 1 MiB", "/responses", ":" + strings.Repeat("x", (1<<20)+1-3) + "\n\n", true, false},
 		{"semantic output", "/responses", "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n", true, false},
 		{"buffered semantic output", "/messages", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n", false, false},
 	} {
@@ -371,7 +425,7 @@ func TestResponsesPreludeCommitBoundary(t *testing.T) {
 }
 
 func TestResponsesFailedSwitchesPreserveAffinity(t *testing.T) {
-	h := newResponsesTestGateway(t, 4)
+	h := newResponsesTestGateway(t, 6)
 	common.RetryTimes = 5
 	// Put this session on the lowest-priority channel before recovery starts.
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -379,7 +433,7 @@ func TestResponsesFailedSwitchesPreserveAffinity(t *testing.T) {
 	c.Request.Header.Set("X-Session-Id", h.session)
 	_, found := service.GetPreferredChannelByAffinity(c, "gpt-4o", "default")
 	require.False(t, found)
-	service.RecordChannelAffinity(c, h.ids[3])
+	service.RecordChannelAffinity(c, h.ids[5])
 	var calls []string
 	h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.Host)
@@ -388,10 +442,10 @@ func TestResponsesFailedSwitchesPreserveAffinity(t *testing.T) {
 	})
 	w := h.request("/responses", `{"model":"gpt-4o","input":"hi","stream":true}`, relayTestToken)
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.Equal(t, []string{"ch-3.invalid", "ch-0.invalid", "ch-1.invalid"}, calls)
+	assert.Equal(t, []string{"ch-5.invalid", "ch-0.invalid", "ch-1.invalid", "ch-2.invalid", "ch-3.invalid"}, calls)
 	id, found := service.GetPreferredChannelByAffinity(c, "gpt-4o", "default")
 	require.True(t, found)
-	assert.Equal(t, h.ids[3], id)
+	assert.Equal(t, h.ids[5], id)
 	var consumes int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&consumes).Error)
 	assert.Zero(t, consumes)

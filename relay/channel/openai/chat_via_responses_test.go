@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -345,6 +347,8 @@ func TestResponsesPreludeErrorHandling(t *testing.T) {
 		{`{"type":"error","error":{"message":"Our servers are currently OVERLOADED. Please try again later."}}`, 503, true},
 		{`{"error":{"message":"Our servers are overloaded"}}`, 503, true},
 		{`{"type":"response.failed","response":{"error":{"message":"Too many concurrent requests"}}}`, 503, true},
+		{`{"type":"response.failed","error":{},"response":{"error":{"code":"server_is_overloaded"}}}`, 503, true},
+		{`{"type":"response.failed","error":{"code":""},"response":{"error":{"code":"server_is_overloaded"}}}`, 503, true},
 		{`{"type":"response.error","error":{"type":"server_error","message":"Server capacity exhausted; try again later"}}`, 503, true},
 		{`{"type":"response.done","response":{"status":"failed","error":{"code":"slow_down"}}}`, 503, true},
 		{`{"type":"error","code":"slow_down"}`, 503, true},
@@ -393,6 +397,102 @@ func TestResponsesPreludeErrorHandling(t *testing.T) {
 			assert.Empty(t, w.Body.String())
 		})
 	}
+}
+
+func largeResponsesPreludeOverloadBody() string {
+	filler := strings.Repeat("x", 52<<10)
+	var body strings.Builder
+	for _, event := range []string{
+		fmt.Sprintf(`{"type":"response.created","response":{"id":"resp_1","model":"gpt-test","status":"in_progress"},"metadata":"%s"}`, filler),
+		fmt.Sprintf(`{"type":"response.in_progress","response":{"id":"resp_1","model":"gpt-test","status":"in_progress"},"metadata":"%s"}`, filler),
+		fmt.Sprintf(`{"type":"response.metadata","metadata":"%s"}`, filler),
+		fmt.Sprintf(`{"type":"codex.rate_limits","rate_limits":"%s"}`, filler),
+	} {
+		body.WriteString("data: ")
+		body.WriteString(event)
+		body.WriteString("\n\n")
+	}
+	body.WriteString(`event: response.failed`)
+	body.WriteString("\n")
+	body.WriteString(`data: {"type":"response.failed","sequence_number":3,"response":{"status":"failed","error":{"code":"server_is_overloaded","message":"server overloaded"}}}`)
+	body.WriteString("\n\n")
+	return body.String()
+}
+
+func TestLargeResponsesPreludeOverloadIsRetryableBeforeOutput(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	body := largeResponsesPreludeOverloadBody()
+	require.Greater(t, len(body), 200<<10)
+	require.Less(t, len(body), helper.ResponsesPreludeBudget)
+
+	tests := []struct {
+		name       string
+		path       string
+		format     types.RelayFormat
+		handler    func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		convertReq bool
+	}{
+		{
+			name:    "direct responses",
+			path:    "/v1/responses",
+			format:  types.RelayFormatOpenAIResponses,
+			handler: OaiResponsesStreamHandler,
+		},
+		{
+			name:    "chat completions",
+			path:    "/v1/chat/completions",
+			format:  types.RelayFormatOpenAI,
+			handler: OaiResponsesToChatStreamHandler,
+		},
+		{
+			name:       "claude messages",
+			path:       "/v1/messages",
+			format:     types.RelayFormatClaude,
+			handler:    OaiResponsesToChatStreamHandler,
+			convertReq: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			info.RelayFormat = tc.format
+			if tc.convertReq {
+				_, err := service.ConvertRequestByID(c, info, relayconvert.ConverterClaudeMessagesToOpenAIResponses, &dto.ClaudeRequest{
+					Model:    "gpt-test",
+					Messages: []dto.ClaudeMessage{{Role: "user", Content: "hello"}},
+				})
+				require.NoError(t, err)
+			}
+
+			usage, apiErr := tc.handler(c, info, resp)
+			assert.Nil(t, usage)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, service.ErrorCodePreOutputOverload, apiErr.GetErrorCode())
+			assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+			assert.False(t, info.ResponsesOutputCommitted)
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, recorder.Body.String())
+			assert.Equal(t, "retry", service.DecideRelayRetry(c, apiErr, 1).Action)
+		})
+	}
+}
+
+func TestResponsesPreludeExceedingBudgetCommitsSafely(t *testing.T) {
+	filler := strings.Repeat("x", helper.ResponsesPreludeBudget+32<<10)
+	body := `data: {"type":"response.created","metadata":"` + filler + `"}` + "\n\n"
+	c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+	_, apiErr := OaiResponsesStreamHandler(c, info, resp)
+
+	require.Nil(t, apiErr)
+	assert.True(t, info.ResponsesOutputCommitted)
+	assert.True(t, c.Writer.Written())
+	assert.Greater(t, recorder.Body.Len(), helper.ResponsesPreludeBudget)
+	assert.Contains(t, recorder.Body.String(), `"type":"response.created"`)
 }
 
 func TestResponsesCompatibilityFramesHaveWireDelimiters(t *testing.T) {

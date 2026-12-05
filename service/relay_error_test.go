@@ -231,6 +231,21 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 	}
 }
 
+func TestDecideRelayRetryAllowsFourPreOutputSwitches(t *testing.T) {
+	err := PreOutputOverload(nil, "server overloaded")
+	for switches := range MaxPreOutputSwitches {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		common.SetContextKey(c, constant.ContextKeyPreOutputSwitches, switches)
+		assert.Equal(t, "retry", DecideRelayRetry(c, err, 1).Action, "switch %d", switches)
+	}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.SetContextKey(c, constant.ContextKeyPreOutputSwitches, MaxPreOutputSwitches)
+	assert.Equal(t, "stop", DecideRelayRetry(c, err, 1).Action)
+}
+
 func TestRequestPolicyEventsReachLogAdminInfo(t *testing.T) {
 	previousAutoDisable := common.AutomaticDisableChannelEnabled
 	common.AutomaticDisableChannelEnabled = true

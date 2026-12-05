@@ -30,7 +30,7 @@ func ResponsesSSEData(frame string) string {
 	return strings.TrimSpace(first + rest.String())
 }
 
-const ResponsesPreludeBudget = 64 << 10
+const ResponsesPreludeBudget = 1 << 20
 
 // Preserve SSE delimiters, comments and CRLF. Some compatible providers omit
 // blank separators between complete, single-line JSON events.

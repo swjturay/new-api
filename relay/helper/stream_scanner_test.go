@@ -161,6 +161,30 @@ func TestNewStreamScanner_AllowsLargeStreamLine(t *testing.T) {
 	require.NoError(t, scanner.Err())
 }
 
+func TestResponsesFrameScanner_LargePreludeDoesNotEmitEmptyWakeup(t *testing.T) {
+	for _, size := range []int{200 << 10, 512 << 10, ResponsesPreludeBudget - 4<<10} {
+		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
+			payload := strings.Repeat("x", size)
+			body := "event: response.created\n" +
+				"data: {\"type\":\"response.created\",\"metadata\":\"" + payload + "\"}\n\n" +
+				"data: [DONE]\n\n"
+			c, resp, info := setupStreamTest(t, strings.NewReader(body))
+
+			var frames []string
+			ResponsesFrameScanner(c, resp, info, func(frame string, _ *StreamResult) {
+				assert.NotEmpty(t, frame)
+				frames = append(frames, frame)
+			})
+
+			require.Len(t, frames, 1)
+			assert.Contains(t, frames[0], `"type":"response.created"`)
+			require.NotNil(t, info.StreamStatus)
+			assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+			assert.NotEqual(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason)
+		})
+	}
+}
+
 func TestStreamScannerHandler_EmptyBody(t *testing.T) {
 	t.Parallel()
 

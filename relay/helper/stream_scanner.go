@@ -320,6 +320,14 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			data := scanner.Text()
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
+			// splitResponsesFrames may return an empty token while a giant
+			// frame is still being filled so the timeout watchdog can wake
+			// without committing a partial prelude. It is not a wire frame
+			// and must never reach the data handler.
+			if wireFrames && data == "" {
+				continue
+			}
+
 			done := false
 			if wireFrames {
 				done = strings.Contains(data, "[DONE]") && (strings.TrimSpace(data) == "[DONE]" || ResponsesSSEData(data) == "[DONE]")

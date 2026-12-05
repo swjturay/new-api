@@ -13,7 +13,7 @@ import (
 )
 
 const ErrorCodePreOutputOverload types.ErrorCode = "pre_output_overload"
-const MaxPreOutputSwitches = 2
+const MaxPreOutputSwitches = 4
 
 // Cooldown is advisory and local to this gateway. Attempt exclusion is strict
 // and request-scoped, even if the cooldown expires during the request.

@@ -2,6 +2,7 @@ package openai
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -30,6 +31,12 @@ func scanResponses(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 	var committed bool
 	var failure *types.NewAPIError
 	helper.ResponsesFrameScanner(c, resp, info, func(frame string, sr *helper.StreamResult) {
+		// The wire scanner can wake on an empty token while a large frame is
+		// still incomplete. Never let that internal wakeup commit the
+		// response or flush a pre-output stream.
+		if frame == "" {
+			return
+		}
 		data := helper.ResponsesSSEData(frame)
 		if !committed {
 			var event struct {
@@ -113,6 +120,14 @@ func parseResponsesEventError(data string) types.OpenAIError {
 		} `json:"response"`
 	}
 	_ = common.UnmarshalJsonStr(data, &event)
+	if event.Error != nil && (strings.TrimSpace(event.Error.Message) != "" || strings.TrimSpace(event.Error.Type) != "" ||
+		event.Error.Code != nil && strings.TrimSpace(fmt.Sprint(event.Error.Code)) != "") {
+		return *event.Error
+	}
+	if event.Response.Error != nil && (strings.TrimSpace(event.Response.Error.Message) != "" || strings.TrimSpace(event.Response.Error.Type) != "" ||
+		event.Response.Error.Code != nil && strings.TrimSpace(fmt.Sprint(event.Response.Error.Code)) != "") {
+		return *event.Response.Error
+	}
 	if event.Error != nil {
 		return *event.Error
 	}
