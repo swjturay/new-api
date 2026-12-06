@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Gauge } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,8 +27,10 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
+import { cn } from '@/lib/utils'
 
 import { useInsights } from '../components/insights-context'
+import { InsightsHelpTip } from '../components/insights-help-tip'
 import { InsightsSelect } from '../components/insights-select'
 import type {
   DepartmentDetails,
@@ -43,6 +46,7 @@ function Metric(props: {
   denominator?: number
   unit?: string
   description?: string
+  primary?: boolean
 }) {
   const { i18n } = useTranslation()
   const { enabled } = useInsights()
@@ -63,7 +67,12 @@ function Metric(props: {
       <dt className='text-muted-foreground text-xs leading-snug font-medium'>
         {props.label}
       </dt>
-      <dd className='mt-1 text-lg font-semibold tabular-nums'>
+      <dd
+        className={cn(
+          'mt-1 font-semibold tabular-nums',
+          props.primary ? 'text-2xl' : 'text-lg'
+        )}
+      >
         {value === '—' ? (
           value
         ) : (
@@ -93,24 +102,23 @@ function Metric(props: {
   )
 }
 
-function MetricCard(props: {
+function MetricGroup(props: {
   title: string
-  action?: ReactNode
-  columns: string
+  primary: ReactNode
   children: ReactNode
 }) {
   return (
-    <Card>
-      <CardHeader className='flex flex-wrap items-center justify-between gap-2'>
-        <CardTitle>
-          <h2>{props.title}</h2>
-        </CardTitle>
-        {props.action}
-      </CardHeader>
-      <CardContent>
-        <dl className={props.columns}>{props.children}</dl>
-      </CardContent>
-    </Card>
+    <div className='flex min-w-0 flex-col'>
+      <h3 className='text-muted-foreground px-3 pt-3 text-xs font-medium sm:px-4'>
+        {props.title}
+      </h3>
+      <dl className='mt-auto'>
+        {props.primary}
+        <div className='grid grid-cols-2 divide-x border-t'>
+          {props.children}
+        </div>
+      </dl>
+    </div>
   )
 }
 
@@ -119,45 +127,68 @@ export function DepartmentMetrics(props: {
 }) {
   const { t } = useTranslation()
   const summary = props.summary
-  const columns = 'grid grid-cols-3 divide-x rounded-lg border'
   return (
-    <section
-      aria-label={t('Department overview')}
-      className='grid gap-4 xl:grid-cols-3'
-    >
-      <MetricCard title={t('Members and usage')} columns={columns}>
-        <Metric label={t('Total members')} value={summary.total_members} />
-        <Metric label={t('Active members')} value={summary.active_members} />
-        <Metric label={t('Requests')} value={summary.request_count} />
-      </MetricCard>
-      <MetricCard title={t('Token volume')} columns={columns}>
-        <Metric label={t('Total Tokens')} value={summary.total_tokens} />
-        <Metric
-          label={t('Daily average tokens')}
-          value={summary.daily_avg_tokens}
-          denominator={summary.natural_days}
-        />
-        <Metric
-          label={t('Daily tokens per member')}
-          value={summary.daily_per_capita_tokens}
-          denominator={summary.natural_days * summary.total_members}
-        />
-      </MetricCard>
-      <MetricCard title={t('Token breakdown')} columns={columns}>
-        <Metric label={t('Output Tokens')} value={summary.output_tokens} />
-        <Metric
-          label={t('Output token ratio')}
-          percent
-          value={summary.output_token_ratio}
-          denominator={summary.total_tokens}
-        />
-        <Metric
-          label={t('Cache hit rate')}
-          percent
-          value={summary.cache_hit_rate}
-          denominator={summary.total_tokens}
-        />
-      </MetricCard>
+    <section aria-label={t('Department overview')} className='space-y-2'>
+      <h2 className='text-base font-semibold'>{t('Department overview')}</h2>
+      <div className='bg-card grid divide-y rounded-xl border md:grid-cols-3 md:divide-x md:divide-y-0'>
+        <MetricGroup
+          title={t('Members and usage')}
+          primary={
+            <Metric
+              primary
+              label={t('Total members')}
+              value={summary.total_members}
+            />
+          }
+        >
+          <Metric label={t('Active members')} value={summary.active_members} />
+          <Metric label={t('Request count')} value={summary.request_count} />
+        </MetricGroup>
+        <MetricGroup
+          title={t('Token volume')}
+          primary={
+            <Metric
+              primary
+              label={t('Total token count')}
+              value={summary.total_tokens}
+            />
+          }
+        >
+          <Metric
+            label={t('Daily average tokens')}
+            value={summary.daily_avg_tokens}
+            denominator={summary.natural_days}
+          />
+          <Metric
+            label={t('Daily tokens per member')}
+            value={summary.daily_per_capita_tokens}
+            denominator={summary.natural_days * summary.total_members}
+          />
+        </MetricGroup>
+        <MetricGroup
+          title={t('Token breakdown')}
+          primary={
+            <Metric
+              primary
+              label={t('Output token count')}
+              value={summary.output_tokens}
+            />
+          }
+        >
+          <Metric
+            label={t('Output token ratio')}
+            percent
+            value={summary.output_token_ratio}
+            denominator={summary.total_tokens}
+          />
+          <Metric
+            label={t('Cache hit rate')}
+            percent
+            value={summary.cache_hit_rate}
+            denominator={summary.total_tokens}
+          />
+        </MetricGroup>
+      </div>
     </section>
   )
 }
@@ -186,42 +217,56 @@ export function DepartmentPerformance(props: {
         })
 
   return (
-    <MetricCard
-      title={t('Department model performance')}
-      columns='grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border *:bg-card lg:grid-cols-4'
-      action={
+    <Card className='border py-0 ring-0'>
+      <CardHeader className='flex flex-wrap items-center justify-between gap-3 pt-4'>
+        <div className='flex min-w-0 items-center gap-2'>
+          <span className='bg-primary/10 text-primary grid size-9 shrink-0 place-items-center rounded-lg'>
+            <Gauge className='size-4' aria-hidden='true' />
+          </span>
+          <CardTitle className='flex items-center gap-1.5 font-semibold'>
+            <h2>{t('Department model performance')}</h2>
+            <InsightsHelpTip label={t('About department model performance')}>
+              {t(
+                'Aggregates valid samples in the selected date and department range.'
+              )}
+            </InsightsHelpTip>
+          </CardTitle>
+        </div>
         <InsightsSelect
           label={t('Performance model')}
           items={items}
           value={props.selected}
           onChange={props.onSelect}
         />
-      }
-    >
-      <Metric
-        label={t('Average TPM')}
-        value={performance?.tpm}
-        denominator={performance?.window_minutes}
-      />
-      <Metric
-        label={t('Average RPM')}
-        value={performance?.rpm}
-        denominator={performance?.window_minutes}
-      />
-      <Metric
-        label={t('Average TTFT')}
-        value={performance?.ttft_ms}
-        unit='ms'
-        denominator={performance?.ttft_samples}
-        description={samples(performance?.ttft_samples)}
-      />
-      <Metric
-        label={t('Estimated TPOT')}
-        value={performance?.tpot_ms}
-        unit='ms'
-        denominator={performance?.tpot_samples}
-        description={samples(performance?.tpot_samples)}
-      />
-    </MetricCard>
+      </CardHeader>
+      <CardContent className='px-0'>
+        <dl className='bg-border *:bg-card grid grid-cols-2 gap-px border-t lg:grid-cols-4'>
+          <Metric
+            label={t('Average TPM')}
+            value={performance?.tpm}
+            denominator={performance?.window_minutes}
+          />
+          <Metric
+            label={t('Average RPM')}
+            value={performance?.rpm}
+            denominator={performance?.window_minutes}
+          />
+          <Metric
+            label={t('Mean TTFT')}
+            value={performance?.ttft_ms}
+            unit='ms'
+            denominator={performance?.ttft_samples}
+            description={samples(performance?.ttft_samples)}
+          />
+          <Metric
+            label={t('Estimated TPOT')}
+            value={performance?.tpot_ms}
+            unit='ms'
+            denominator={performance?.tpot_samples}
+            description={samples(performance?.tpot_samples)}
+          />
+        </dl>
+      </CardContent>
+    </Card>
   )
 }

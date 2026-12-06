@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Info } from 'lucide-react'
+import { TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -41,7 +41,6 @@ import {
   MonthlyActualCostChart,
 } from './detail-charts'
 import { AudienceCharts, DepartmentTokenTrend } from './overview-charts'
-import { ParetoChart } from './pareto-chart'
 
 const DEFAULT_FILTERS: DepartmentFilters = {
   from: HISTORY_START,
@@ -81,12 +80,9 @@ export function DepartmentInsightsPage() {
     enabled: enabled && !invalidDates,
   })
   const coverage = overview.data?.coverage
-  const archive = bootstrap.coverage.has_sub2api_archive
-  const incomplete = coverage && coverage.status !== 'complete'
-  const coveragePeriod = incomplete ? coverage : bootstrap.coverage
 
   return (
-    <div className='space-y-4'>
+    <div className='space-y-5'>
       <DepartmentToolbar
         bootstrap={bootstrap}
         filters={filters}
@@ -97,29 +93,19 @@ export function DepartmentInsightsPage() {
       />
       {!invalidDates && (
         <>
-          {(incomplete || archive) && (
-            <Alert>
-              <Info aria-hidden='true' />
-              <AlertTitle>
-                {incomplete
-                  ? t('Incomplete data coverage')
-                  : t('Historical data coverage')}
-              </AlertTitle>
-              <AlertDescription>
-                {incomplete && coverage.detail && <p>{coverage.detail}</p>}
-                {archive && (
-                  <p>
-                    {t('Historical coverage includes the sub2api archive.')}
-                  </p>
-                )}
-                <p>
-                  {t('Coverage period: {{start}} to {{end}}', {
-                    start:
-                      coveragePeriod.start_date ||
-                      bootstrap.coverage.start_date,
-                    end: coveragePeriod.end_date || bootstrap.coverage.end_date,
-                  })}
-                </p>
+          {coverage && coverage.status !== 'complete' && (
+            <Alert className='border-amber-500/30 bg-amber-500/5'>
+              <TriangleAlert
+                className='text-amber-600 dark:text-amber-400'
+                aria-hidden='true'
+              />
+              <AlertTitle>{t('Incomplete data coverage')}</AlertTitle>
+              <AlertDescription className='text-xs'>
+                {coverage.detail && <div>{coverage.detail}</div>}
+                {t('Coverage period: {{start}} to {{end}}', {
+                  start: coverage.start_date || bootstrap.coverage.start_date,
+                  end: coverage.end_date || bootstrap.coverage.end_date,
+                })}
               </AlertDescription>
             </Alert>
           )}
@@ -135,16 +121,7 @@ export function DepartmentInsightsPage() {
               <LoadingState />
             </div>
           )}
-          {overview.data && (
-            <>
-              <DepartmentMetrics summary={overview.data.summary} />
-              <AudienceCharts overview={overview.data} />
-              <DepartmentTokenTrend
-                overview={overview.data}
-                granularity={filters.granularity}
-              />
-            </>
-          )}
+          {overview.data && <AudienceCharts overview={overview.data} />}
 
           {details.isError && (
             <ErrorState
@@ -157,14 +134,30 @@ export function DepartmentInsightsPage() {
               <LoadingState />
             </div>
           )}
+          {(overview.data || details.data) && (
+            <div className='grid items-stretch gap-5 xl:grid-cols-2'>
+              {overview.data && (
+                <DepartmentTokenTrend
+                  overview={overview.data}
+                  granularity={filters.granularity}
+                />
+              )}
+              {details.data && (
+                <MonthlyActualCostChart
+                  series={details.data.monthly_actual_cost}
+                  currentMonth={bootstrap.today.slice(0, 7)}
+                />
+              )}
+            </div>
+          )}
           {details.data && (
-            <>
-              <ParetoChart details={details.data} />
-              <div className='grid gap-4 lg:grid-cols-2'>
-                <HeavyUsersChart details={details.data} />
-                <ModelFamilyChart series={details.data.model_series} />
-              </div>
-            </>
+            <div className='grid items-stretch gap-5 xl:grid-cols-2'>
+              <HeavyUsersChart details={details.data} />
+              <ModelFamilyChart series={details.data.model_series} />
+            </div>
+          )}
+          {overview.data && (
+            <DepartmentMetrics summary={overview.data.summary} />
           )}
           <DepartmentPerformance
             models={bootstrap.models}
@@ -174,9 +167,6 @@ export function DepartmentInsightsPage() {
               details.isPlaceholderData ? undefined : details.data?.performance
             }
           />
-          {details.data && (
-            <MonthlyActualCostChart series={details.data.monthly_actual_cost} />
-          )}
         </>
       )}
     </div>

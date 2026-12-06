@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type {
+  IAreaChartSpec,
   IBarChartSpec,
   ILineChartSpec,
   IPieChartSpec,
@@ -31,100 +32,147 @@ type Slice = { name: string; value: number }
 
 export function trendSpec(
   points: Point[],
-  mode: 'bar' | 'line',
+  mode: 'bar' | 'line' | 'area',
   locale: string | undefined,
   options: {
     grouped?: boolean
-    format?: (value: number) => string
+    formatValue?: (value: number) => string
+    formatLabel?: (value: number) => string
+    formatAxis?: (value: number) => string
+    formatBucket?: (bucket: string) => string
     label: string
   }
-): IBarChartSpec | ILineChartSpec | undefined {
+): IBarChartSpec | ILineChartSpec | IAreaChartSpec | undefined {
   if (!points.length) return
   const precise =
-    options.format ??
+    options.formatValue ??
     ((value: number) => formatMetric(value, locale, { precise: true }))
+  const compact =
+    options.formatLabel ??
+    ((value: number) => formatCompactNumber(value, locale))
+  const content = [
+    {
+      key: (datum: Record<string, unknown> | undefined) =>
+        String(datum?.name ?? options.label),
+      value: (datum: Record<string, unknown> | undefined) =>
+        precise(Number(datum?.value)),
+    },
+  ]
+  const title = options.formatBucket && {
+    value: (datum: Record<string, unknown> | undefined) =>
+      options.formatBucket?.(String(datum?.bucket ?? '')) ?? '',
+  }
   const common = {
     data: [{ id: 'trend', values: points }],
     xField: 'bucket',
     yField: 'value',
+    padding: { top: 20, right: 16, bottom: 4, left: 4 },
     ...(options.grouped && {
       seriesField: 'name',
       legends: { visible: true, orient: 'bottom' as const, maxRow: 2 },
     }),
     tooltip: {
-      mark: {
-        content: [
-          {
-            key: (datum: Record<string, unknown> | undefined) =>
-              String(datum?.name ?? options.label),
-            value: (datum: Record<string, unknown> | undefined) =>
-              precise(Number(datum?.value)),
-          },
-        ],
-      },
-      dimension: {
-        content: [
-          {
-            key: (datum: Record<string, unknown> | undefined) =>
-              String(datum?.name ?? options.label),
-            value: (datum: Record<string, unknown> | undefined) =>
-              precise(Number(datum?.value)),
-          },
-        ],
-      },
+      mark: { title, content },
+      dimension: { title, content },
     },
   }
   const axes: IBarChartSpec['axes'] = [
-    { orient: 'bottom', type: 'band', label: { autoHide: true } },
+    {
+      orient: 'bottom',
+      type: 'band',
+      label: {
+        autoHide: true,
+        formatMethod: options.formatBucket
+          ? (value) => options.formatBucket?.(String(value)) ?? ''
+          : undefined,
+      },
+    },
     {
       orient: 'left',
       type: 'linear',
       min: 0,
+      expand: { max: 0.15 },
       label: {
-        formatMethod: (value) =>
-          options.format
-            ? options.format(Number(value))
-            : formatCompactNumber(Number(value), locale),
+        formatMethod: (value) => (options.formatAxis ?? compact)(Number(value)),
       },
     },
   ]
-  if (mode === 'line') {
-    return { ...common, axes, type: 'line', point: { style: { size: 5 } } }
+  const label = {
+    visible: !options.grouped,
+    position: 'top' as const,
+    offset: 5,
+    style: { fontSize: 12 },
+    formatMethod: (_text: string | string[], datum?: Record<string, unknown>) =>
+      compact(Number(datum?.value)),
   }
+  const point = { visible: true, style: { size: 6 } }
+  if (mode === 'area') {
+    return {
+      ...common,
+      axes,
+      type: 'area',
+      label,
+      point,
+      line: { style: { curveType: 'monotone', lineWidth: 2.5 } },
+      area: { style: { fillOpacity: 0.12 } },
+    }
+  }
+  if (mode === 'line') return { ...common, axes, type: 'line', point, label }
   return {
     ...common,
     axes,
     type: 'bar',
     stack: options.grouped,
     barMaxWidth: 44,
+    bar: { style: { cornerRadius: [4, 4, 0, 0] } },
+    label,
   }
 }
 
 export function pieSpec(
   points: Slice[],
   locale: string | undefined,
-  shareLabels = false
+  formatLabel: (value: number, total: number) => string,
+  formatValue = (value: number) =>
+    formatMetric(value, locale, { precise: true })
 ): IPieChartSpec | undefined {
   if (!points.length) return
   const total = points.reduce((sum, point) => sum + point.value, 0)
+  const sliceLabels = new Map(
+    points.map(({ name, value }) => [name, formatLabel(value, total)])
+  )
   return {
     type: 'pie',
     data: [{ id: 'pie', values: points }],
     categoryField: 'name',
     valueField: 'value',
     seriesField: 'name',
-    innerRadius: shareLabels ? 0 : 0.55,
-    outerRadius: 0.75,
-    legends: { visible: true, orient: 'bottom', maxRow: 2 },
+    innerRadius: 0.45,
+    outerRadius: 0.72,
+    legends: {
+      visible: true,
+      orient: 'bottom',
+      maxRow: 2,
+      autoPage: true,
+      pager: { type: 'scrollbar', x: 0, y: 0, width: 0, height: 6 },
+      item: {
+        label: {
+          formatMethod: (name) => {
+            const value = sliceLabels.get(String(name))
+            return value === undefined ? String(name) : `${name} · ${value}`
+          },
+        },
+      },
+    },
     label: {
       visible: true,
       position: 'outside',
-      formatMethod: (text, datum) => {
-        if (!shareLabels || !datum) return String(text)
-        return formatMetric(Number(datum.value) / total, locale, {
-          percent: true,
-        })
-      },
+      line: { visible: true },
+      style: { fontSize: 12, lineHeight: 16 },
+      formatMethod: (_text, datum) =>
+        datum
+          ? [String(datum.name), formatLabel(Number(datum.value), total)]
+          : '',
     },
     tooltip: {
       mark: {
@@ -133,7 +181,7 @@ export function pieSpec(
             key: (datum) => String(datum?.name ?? ''),
             value: (datum) => {
               const value = Number(datum?.value)
-              return `${formatMetric(value, locale, { precise: true })} (${formatMetric(value / total, locale, { percent: true })})`
+              return `${formatValue(value)} (${formatMetric(value / total, locale, { percent: true })})`
             },
           },
         ],

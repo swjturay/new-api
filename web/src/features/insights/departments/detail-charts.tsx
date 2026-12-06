@@ -16,20 +16,30 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { IBarChartSpec } from '@visactor/vchart'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber } from '@/lib/format'
 
 import { InsightsChartCard } from '../components/insights-chart-card'
+import { useInsights } from '../components/insights-context'
+import { InsightsHelpTip } from '../components/insights-help-tip'
 import { InsightsSelect } from '../components/insights-select'
 import type { DepartmentDetails } from '../types'
 import {
   ALL_MONTHS,
+  CNY_PER_USD,
+  formatCnyCostAxis,
+  formatCostAmount,
   formatMetric,
+  formatMonthLabel,
   heavyUsersForMonth,
   modelFamilyTotals,
   monthKey,
@@ -38,27 +48,23 @@ import {
 import { pieSpec, trendSpec } from './chart-specs'
 
 function MonthSelect(props: {
+  label: string
   months: string[]
   value: string
   onChange: (value: string) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const formatter = new Intl.DateTimeFormat(locale, {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  })
   const items = [
     { value: ALL_MONTHS, label: t('All months') },
     ...props.months.map((month) => ({
       value: month,
-      label: formatter.format(new Date(`${month}-01T00:00:00Z`)),
+      label: formatMonthLabel(month, locale),
     })),
   ]
   return (
     <InsightsSelect
-      label={t('Reporting month')}
+      label={props.label}
       items={items}
       value={props.value}
       onChange={props.onChange}
@@ -82,65 +88,79 @@ export function HeavyUsersChart(props: { details: DepartmentDetails }) {
     [props.details.monthly_members]
   )
   const month = months.includes(selected) ? selected : ALL_MONTHS
-  const spec = useMemo<IBarChartSpec | undefined>(() => {
-    const rows = heavyUsersForMonth(props.details, month)
-      .map((row, index) => ({ ...row, rank: String(index + 1) }))
-      .reverse()
-    if (!rows.length) return
-    return {
-      type: 'bar',
-      data: [{ id: 'members', values: rows }],
-      direction: 'horizontal',
-      xField: 'tokens',
-      yField: 'rank',
-      barMaxWidth: 20,
-      axes: [
-        {
-          orient: 'bottom',
-          type: 'linear',
-          min: 0,
-          label: {
-            formatMethod: (value) => formatCompactNumber(Number(value), locale),
-          },
-        },
-        {
-          orient: 'left',
-          type: 'band',
-          label: {
-            formatMethod: (value) => {
-              const row = rows[rows.length - Number(value)]
-              return row ? `${row.rank}. ${row.name}` : String(value)
-            },
-            style: { maxLineWidth: 125 },
-          },
-        },
-      ],
-      tooltip: {
-        activeType: 'mark',
-        mark: {
-          title: { value: (datum) => String(datum?.name ?? '') },
-          content: [
-            {
-              key: t('Department'),
-              value: (datum) => String(datum?.department || t('Unassigned')),
-            },
-            {
-              key: t('Total Tokens'),
-              value: (datum) =>
-                formatMetric(Number(datum?.tokens), locale, { precise: true }),
-            },
-          ],
-        },
-      },
-    }
-  }, [locale, month, props.details, t])
+  const { enabled } = useInsights()
+  const users = useMemo(
+    () => heavyUsersForMonth(props.details, month),
+    [props.details, month]
+  )
+  const maximum = users[0]?.tokens || 1
 
   return (
     <InsightsChartCard
+      compact
       title={t('Top 10 users by tokens')}
-      spec={spec}
-      action={<MonthSelect months={months} value={month} onChange={setMonth} />}
-    />
+      help={
+        <InsightsHelpTip label={t('About heavy users')}>
+          {t(
+            'Users ranked by total tokens across all months or for the selected month.'
+          )}
+        </InsightsHelpTip>
+      }
+      action={
+        <MonthSelect
+          label={t('Heavy user month')}
+          months={months}
+          value={month}
+          onChange={setMonth}
+        />
+      }
+    >
+      {users.length ? (
+        <ol
+          role='list'
+          aria-label={t('Top 10 users by tokens')}
+          className='grid list-none gap-1'
+        >
+          {users.map((user) => {
+            const department = user.department || t('Unassigned')
+            return (
+              <li key={user.id}>
+                <Tooltip>
+                  <TooltipTrigger
+                    type='button'
+                    className='focus-visible:ring-ring grid w-full grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 rounded-md focus-visible:ring-2'
+                    aria-label={`${user.name} · ${department} · ${t('Total Tokens')}: ${formatMetric(user.tokens, locale, { precise: true })}`}
+                  >
+                    <span className='truncate text-right font-medium'>
+                      {user.name}
+                    </span>
+                    <span className='bg-muted/60 relative h-6 overflow-hidden rounded-md'>
+                      <span
+                        className='bg-primary/30 absolute inset-y-0 left-0 rounded-md'
+                        style={{
+                          width: `${Math.max(2, (user.tokens / maximum) * 100)}%`,
+                        }}
+                        aria-hidden='true'
+                      />
+                      <span className='relative flex h-full items-center justify-end pr-2 tabular-nums'>
+                        {formatCompactNumber(user.tokens, locale)}
+                      </span>
+                    </span>
+                  </TooltipTrigger>
+                  {enabled && (
+                    <TooltipContent>
+                      {user.name} · {department} ·{' '}
+                      {formatMetric(user.tokens, locale, { precise: true })}{' '}
+                      {t('Total Tokens')}
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </li>
+            )
+          })}
+        </ol>
+      ) : undefined}
+    </InsightsChartCard>
   )
 }
 
@@ -175,6 +195,7 @@ export function ModelFamilyChart(props: {
     if (mode === 'bar') {
       return trendSpec(monthly.map(localize), 'bar', locale, {
         grouped: true,
+        formatBucket: (bucket) => formatMonthLabel(bucket, locale),
         label: t('Total Tokens'),
       })
     }
@@ -182,16 +203,34 @@ export function ModelFamilyChart(props: {
       month === ALL_MONTHS
         ? all
         : monthly.filter((point) => point.bucket === month)
-    return pieSpec(points.map(localize), locale, true)
+    return pieSpec(points.map(localize), locale, (value, total) =>
+      new Intl.NumberFormat(locale, {
+        style: 'percent',
+        maximumFractionDigits: 1,
+      }).format(value / total)
+    )
   }, [all, locale, mode, month, monthly, t])
 
   return (
     <InsightsChartCard
+      compact
       title={t('Model usage share')}
-      description={t('Token consumption by model family')}
+      help={
+        <InsightsHelpTip label={t('About model usage share')}>
+          {t('Token consumption by model family')}
+        </InsightsHelpTip>
+      }
       spec={spec}
       action={
         <div className='flex flex-wrap items-center gap-2'>
+          {mode === 'pie' && (
+            <MonthSelect
+              label={t('Model usage month')}
+              months={months}
+              value={month}
+              onChange={setMonth}
+            />
+          )}
           <ToggleGroup
             variant='outline'
             size='sm'
@@ -202,63 +241,64 @@ export function ModelFamilyChart(props: {
             }}
           >
             <ToggleGroupItem value='pie'>{t('Pie chart')}</ToggleGroupItem>
-            <ToggleGroupItem value='bar'>
-              {t('Monthly stacked bars')}
-            </ToggleGroupItem>
+            <ToggleGroupItem value='bar'>{t('Bar chart')}</ToggleGroupItem>
           </ToggleGroup>
-          {mode === 'pie' && (
-            <MonthSelect months={months} value={month} onChange={setMonth} />
-          )}
         </div>
       }
     />
   )
 }
 
-// The Insights reference uses a fixed display rate for historical cost comparisons.
-const CNY_PER_USD = 6.7
-
 export function MonthlyActualCostChart(props: {
   series: DepartmentDetails['monthly_actual_cost']
+  currentMonth: string
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [currency, setCurrency] = useState<'USD' | 'CNY'>('USD')
-  const { spec, description } = useMemo(() => {
-    const { points, total } = monthlyActualCosts(props.series)
-    if (points.length === 0) return {}
-
-    // The shared billing formatters follow the system currency. This chart has an explicit currency selector.
-    const formatter = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
-    })
-    const rate = currency === 'CNY' ? CNY_PER_USD : 1
-    const totalCost = `${t('Total')} ${formatter.format(total * rate)}`
-    const conversion = t('Fixed conversion: 1 USD = {{rate}} CNY', {
-      rate: formatMetric(CNY_PER_USD, locale),
-    })
-
+  const [currency, setCurrency] = useState<'USD' | 'CNY'>('CNY')
+  const { spec, total } = useMemo(() => {
+    const { points, total } = monthlyActualCosts(
+      props.series,
+      props.currentMonth
+    )
     return {
-      spec: trendSpec(
-        points.map((point) => ({ ...point, value: point.value * rate })),
-        'bar',
-        locale,
-        { format: (value) => formatter.format(value), label: t('Actual cost') }
-      ),
-      description:
-        currency === 'CNY' ? `${totalCost} · ${conversion}` : totalCost,
+      total,
+      spec: trendSpec(points, 'bar', locale, {
+        label: t('Actual cost'),
+        formatBucket: (bucket) => formatMonthLabel(bucket, locale),
+        formatValue: (value) => formatCostAmount(value, currency, locale),
+        formatLabel: (value) => formatCostAmount(value, currency, locale, true),
+        formatAxis:
+          currency === 'CNY'
+            ? (value) => formatCnyCostAxis(value, locale)
+            : undefined,
+      }),
     }
-  }, [currency, locale, props.series, t])
-  if (!props.series.length) return null
+  }, [currency, locale, props.currentMonth, props.series, t])
 
   return (
     <InsightsChartCard
+      compact
       title={t('Monthly actual cost')}
+      description={t(
+        'Covers managed platform accounts only. Costs are estimated from AI subscription prices.'
+      )}
       spec={spec}
-      description={description}
       action={
-        spec && (
+        <div className='ms-auto flex flex-wrap items-center justify-end gap-2'>
+          <div className='flex items-baseline gap-1.5 whitespace-nowrap'>
+            <span className='text-muted-foreground text-xs'>
+              {t('Cumulative cost')}
+            </span>
+            <strong className='text-lg font-semibold tabular-nums'>
+              {spec ? formatCostAmount(total, currency, locale) : '—'}
+            </strong>
+          </div>
+          <InsightsHelpTip label={t('About the cost exchange rate')}>
+            {t('Fixed conversion: 1 USD = {{rate}} CNY', {
+              rate: String(CNY_PER_USD),
+            })}
+          </InsightsHelpTip>
           <ToggleGroup
             variant='outline'
             size='sm'
@@ -268,10 +308,10 @@ export function MonthlyActualCostChart(props: {
               if (next === 'USD' || next === 'CNY') setCurrency(next)
             }}
           >
-            <ToggleGroupItem value='USD'>USD</ToggleGroupItem>
-            <ToggleGroupItem value='CNY'>CNY</ToggleGroupItem>
+            <ToggleGroupItem value='CNY'>{t('Chinese yuan')}</ToggleGroupItem>
+            <ToggleGroupItem value='USD'>{t('US dollar')}</ToggleGroupItem>
           </ToggleGroup>
-        )
+        </div>
       }
     />
   )

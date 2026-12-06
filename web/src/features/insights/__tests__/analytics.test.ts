@@ -22,12 +22,17 @@ import { toIntlLocale } from '@/i18n/languages'
 
 import {
   ALL_MONTHS,
+  formatCnyCostAxis,
+  formatCostAmount,
   formatMetric,
+  formatMonthLabel,
   groupDepartments,
   heavyUsersForMonth,
   modelFamily,
   modelFamilyTotals,
+  monthlyActualCosts,
 } from '../departments/analytics'
+import { pieSpec } from '../departments/chart-specs'
 import type { DepartmentDetails } from '../types'
 
 describe('department metrics', () => {
@@ -68,8 +73,9 @@ describe('department distribution', () => {
         { id: 'sales', name: 'Sales', count: 13 },
         { id: 'support', name: 'Support', count: 4 },
         { id: 'product', name: 'Product', count: 10 },
+        { id: '__unassigned__', name: 'Unassigned', count: 12 },
       ],
-      'Other'
+      (count) => `Other ${count} departments`
     )
     expect(grouped.map(({ id }) => id)).toEqual([
       'eng',
@@ -81,8 +87,11 @@ describe('department distribution', () => {
       'ops',
       'insights:other',
     ])
-    expect(grouped.at(-1)).toMatchObject({ name: 'Other', value: 9 })
-    expect(groupDepartments([], 'Other')).toEqual([])
+    expect(grouped.at(-1)).toMatchObject({
+      name: 'Other 3 departments',
+      value: 21,
+    })
+    expect(groupDepartments([], () => 'Other')).toEqual([])
   })
 })
 
@@ -215,4 +224,143 @@ describe('heavy users by month', () => {
       ).map(({ id }) => id)
     ).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
   })
+})
+
+describe('department chart formatting', () => {
+  it.each([
+    ['zhCN', '2026年07月'],
+    ['zhTW', '2026年07月'],
+    ['en', 'Jul 2026'],
+    ['fr', 'juil. 2026'],
+    ['ja', '2026年7月'],
+    ['ru', 'июль 2026 г.'],
+    ['vi', 'thg 7 2026'],
+  ])('formats an ISO month bucket in %s', (language, expected) => {
+    expect(
+      formatMonthLabel('2026-07-01T00:00:00+08:00', toIntlLocale(language))
+    ).toBe(expected)
+  })
+
+  it('falls back to browser formatting for an invalid locale and preserves an invalid bucket', () => {
+    const locale = toIntlLocale('invalid_locale')
+    expect(formatMonthLabel('2026-07', locale)).toBe(
+      formatMonthLabel('2026-07', undefined)
+    )
+    expect(formatMonthLabel('2026-13', 'en')).toBe('2026-13')
+  })
+
+  it('sorts closed confirmed costs and includes confirmed zero in the series', () => {
+    const series = [
+      { month: '2026-09', actual_cost: 0 },
+      { month: '2026-10', actual_cost: 180 },
+      { month: '2026-11', actual_cost: 220 },
+      { month: '2026-08', actual_cost: null },
+      { month: '2026-07', actual_cost: 6760 },
+    ].map((point) => ({ ...point, platform_cost: 100, completeness: 1 }))
+    expect(monthlyActualCosts(series, '2026-10')).toEqual({
+      points: [
+        { bucket: '2026-07', value: 6760 },
+        { bucket: '2026-09', value: 0 },
+      ],
+      total: 6760,
+    })
+    expect(formatCostAmount(6760, 'CNY', 'zh-CN')).toBe('¥4.53万')
+    expect(formatCostAmount(6760, 'USD', 'en')).toBe('$6,760.00')
+    expect(formatCostAmount(6760, 'USD', 'en', true)).toBe('$6.76K')
+    expect(formatCostAmount(0, 'CNY', 'zh-CN')).toBe('¥0.00万')
+    expect(formatCostAmount(0, 'USD', 'en')).toBe('$0.00')
+  })
+})
+
+describe('CNY cost axis', () => {
+  it('uses yuan for zero and small ticks and ten-thousands for large ticks', () => {
+    expect(
+      [0, 0.0001, 0.1, 10, 10_000 / 6.7, 20_000 / 6.7].map((usd) =>
+        formatCnyCostAxis(usd, 'zh-CN')
+      )
+    ).toEqual(['¥0', '¥0.00067', '¥0.67', '¥67', '¥1万', '¥2万'])
+  })
+
+  it.each([
+    ['en', '¥1,234.5'],
+    ['zhCN', '¥1,234.5'],
+    ['zhTW', '¥1,234.5'],
+    ['fr', '¥1 234,5'],
+    ['ja', '¥1,234.5'],
+    ['ru', '¥1 234,5'],
+    ['vi', '¥1.234,5'],
+  ])('localizes axis numbers for %s', (language, expected) => {
+    expect(formatCnyCostAxis(1234.5 / 6.7, toIntlLocale(language))).toBe(
+      expected
+    )
+  })
+
+  it('uses runtime formatting when the interface locale is invalid', () => {
+    expect(formatCnyCostAxis(100, toIntlLocale('invalid_locale'))).toBe(
+      formatCnyCostAxis(100, undefined)
+    )
+  })
+})
+
+describe('pie legend labels', () => {
+  const points = [
+    { name: 'Primary', value: 824 },
+    { name: 'Secondary', value: 170 },
+    ...Array.from({ length: 6 }, (_, index) => ({
+      name: `Small ${index + 1}`,
+      value: 1,
+    })),
+  ]
+
+  it.each([
+    {
+      kind: 'counts',
+      locale: 'zh-CN',
+      formatLabel: (value: number) => `${value}人`,
+      expected: [
+        'Primary · 824人',
+        'Secondary · 170人',
+        'Small 1 · 1人',
+        'Small 2 · 1人',
+        'Small 3 · 1人',
+        'Small 4 · 1人',
+        'Small 5 · 1人',
+        'Small 6 · 1人',
+      ],
+    },
+    {
+      kind: 'localized percentages',
+      locale: 'fr',
+      formatLabel: (value: number, total: number) =>
+        new Intl.NumberFormat('fr', {
+          style: 'percent',
+          maximumFractionDigits: 1,
+        }).format(value / total),
+      expected: [
+        'Primary · 82,4 %',
+        'Secondary · 17 %',
+        'Small 1 · 0,1 %',
+        'Small 2 · 0,1 %',
+        'Small 3 · 0,1 %',
+        'Small 4 · 0,1 %',
+        'Small 5 · 0,1 %',
+        'Small 6 · 0,1 %',
+      ],
+    },
+  ])(
+    'includes $kind for all eight slices in the legend',
+    ({ locale, formatLabel, expected }) => {
+      const legend = pieSpec(points, locale, formatLabel)?.legends
+      const format =
+        legend && !Array.isArray(legend) && 'item' in legend
+          ? legend.item?.label?.formatMethod
+          : undefined
+
+      expect(
+        points.map(({ name }, index) =>
+          format?.(name, { label: name, shape: {} }, index)
+        )
+      ).toEqual(expected)
+    }
+  )
 })

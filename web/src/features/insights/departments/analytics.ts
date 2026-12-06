@@ -62,13 +62,69 @@ export function monthKey(bucket: string): string {
   return bucket.slice(0, 7)
 }
 
+export function formatMonthLabel(
+  bucket: string,
+  locale: string | undefined
+): string {
+  const month = monthKey(bucket)
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return bucket
+  if (locale?.startsWith('zh')) {
+    return `${month.slice(0, 4)}年${month.slice(5)}月`
+  }
+  return new Intl.DateTimeFormat(locale, {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${month}-01T00:00:00Z`))
+}
+
+export const CNY_PER_USD = 6.7
+
+export function formatCostAmount(
+  usd: number,
+  currency: 'CNY' | 'USD',
+  locale: string | undefined,
+  compact = false
+): string {
+  if (currency === 'CNY') {
+    const amount = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format((usd * CNY_PER_USD) / 10_000)
+    return `¥${amount}万`
+  }
+
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+    notation: compact ? 'compact' : 'standard',
+  }).format(usd)
+}
+
+export function formatCnyCostAxis(
+  usd: number,
+  locale: string | undefined
+): string {
+  const yuan = usd * CNY_PER_USD
+  if (Math.abs(yuan) >= 10_000) {
+    return `¥${formatNumber(yuan / 10_000, locale)}万`
+  }
+  const amount = new Intl.NumberFormat(locale, {
+    maximumSignificantDigits: 6,
+  }).format(yuan)
+  return `¥${amount}`
+}
+
 export function monthlyActualCosts(
-  series: DepartmentDetails['monthly_actual_cost']
+  series: DepartmentDetails['monthly_actual_cost'],
+  currentMonth: string
 ): { points: { bucket: string; value: number }[]; total: number } {
   const points: { bucket: string; value: number }[] = []
   let total = 0
   for (const entry of series) {
-    if (entry.actual_cost === null) continue
+    if (entry.month >= currentMonth || entry.actual_cost === null) continue
     points.push({ bucket: monthKey(entry.month), value: entry.actual_cost })
     total += entry.actual_cost
   }
@@ -78,17 +134,25 @@ export function monthlyActualCosts(
 
 export function groupDepartments(
   distribution: DepartmentOverview['member_distribution'],
-  other: string
+  other: (count: number) => string
 ) {
-  const ranked = distribution
-    .filter(({ count }) => count > 0)
-    .sort((a, b) => b.count - a.count)
+  const positive = distribution.filter(({ count }) => count > 0)
+  const ranked = positive
+    .filter(({ id }) => id !== UNASSIGNED)
+    .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
   const top = ranked
     .slice(0, 7)
     .map(({ id, name, count }) => ({ id, name, value: count }))
-  const remainder = ranked.slice(7).reduce((sum, row) => sum + row.count, 0)
-  if (remainder > 0) {
-    top.push({ id: 'insights:other', name: other, value: remainder })
+  const hidden = [
+    ...ranked.slice(7),
+    ...positive.filter(({ id }) => id === UNASSIGNED),
+  ]
+  if (hidden.length) {
+    top.push({
+      id: 'insights:other',
+      name: other(hidden.length),
+      value: hidden.reduce((sum, row) => sum + row.count, 0),
+    })
   }
   return top
 }

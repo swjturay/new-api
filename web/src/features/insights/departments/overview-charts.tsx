@@ -23,51 +23,74 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toIntlLocale } from '@/i18n/languages'
 
 import { InsightsChartCard } from '../components/insights-chart-card'
+import { InsightsHelpTip } from '../components/insights-help-tip'
 import type { DepartmentOverview, Granularity } from '../types'
-import { groupDepartments, monthKey, UNASSIGNED } from './analytics'
+import { formatMetric, formatMonthLabel, groupDepartments } from './analytics'
 import { pieSpec, trendSpec } from './chart-specs'
 
 export function AudienceCharts(props: { overview: DepartmentOverview }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const growth = useMemo(
-    () =>
-      trendSpec(
-        props.overview.user_growth.map((point) => ({
-          bucket: monthKey(point.bucket),
-          value: point.users,
-        })),
-        'line',
-        locale,
-        { label: t('Users') }
-      ),
-    [props.overview.user_growth, locale, t]
-  )
-  const distribution = useMemo(
-    () =>
-      pieSpec(
-        groupDepartments(props.overview.member_distribution, t('Other')).map(
-          (department) => ({
-            name:
-              department.id === UNASSIGNED ? t('Unassigned') : department.name,
-            value: department.value,
-          })
-        ),
-        locale
-      ),
-    [props.overview.member_distribution, locale, t]
-  )
+  const growth = useMemo(() => {
+    const countLabel = (count: number) =>
+      t('{{countFormatted}} people', {
+        countFormatted: formatMetric(count, locale, { precise: true }),
+      })
+    return trendSpec(
+      props.overview.user_growth.map((point) => ({
+        bucket: point.bucket,
+        value: point.users,
+      })),
+      'area',
+      locale,
+      {
+        label: t('User count'),
+        formatBucket: (bucket) => formatMonthLabel(bucket, locale),
+        formatValue: countLabel,
+        formatLabel: (count) => formatMetric(count, locale, { precise: true }),
+        formatAxis: countLabel,
+      }
+    )
+  }, [props.overview.user_growth, locale, t])
+  const distribution = useMemo(() => {
+    const departments = groupDepartments(
+      props.overview.member_distribution,
+      (count) =>
+        t('Other {{countFormatted}} departments', {
+          countFormatted: formatMetric(count, locale, { precise: true }),
+        })
+    )
+    const countLabel = (count: number) => {
+      const countFormatted = formatMetric(count, locale, { precise: true })
+      return locale?.startsWith('zh')
+        ? t('{{countFormatted}} people', { countFormatted })
+        : countFormatted
+    }
+    return pieSpec(departments, locale, countLabel, countLabel)
+  }, [props.overview.member_distribution, locale, t])
 
   return (
-    <div className='grid gap-4 lg:grid-cols-2'>
+    <div className='grid items-stretch gap-5 xl:grid-cols-2'>
       <InsightsChartCard
-        title={t('Users')}
-        description={t('Cumulative platform users at month end')}
+        compact
+        title={t('User count')}
+        help={
+          <InsightsHelpTip label={t('About user growth')}>
+            {t('Cumulative platform users at month end')}
+          </InsightsHelpTip>
+        }
         spec={growth}
       />
       <InsightsChartCard
+        compact
         title={t('Users by department')}
-        description={t('Site-wide distribution · Top 7 departments')}
+        help={
+          <InsightsHelpTip label={t('About user department distribution')}>
+            {t(
+              'Site-wide distribution of current users. Department and model filters do not apply.'
+            )}
+          </InsightsHelpTip>
+        }
         spec={distribution}
       />
     </div>
@@ -82,29 +105,30 @@ export function DepartmentTokenTrend(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [mode, setMode] = useState<'bar' | 'line'>('bar')
   const spec = useMemo(() => {
-    const points = props.overview.series.flatMap((point) => {
-      const bucket =
-        props.granularity === 'month'
-          ? monthKey(point.bucket)
-          : point.bucket.slice(0, 10)
-      if (!point.departments.length) {
-        return [{ bucket, name: t('Total Tokens'), value: point.total_tokens }]
-      }
-      return point.departments.map((department) => ({
-        bucket,
-        name: department.id === UNASSIGNED ? t('Unassigned') : department.name,
-        value: department.total_tokens,
-      }))
-    })
+    const points = props.overview.series.map((point) => ({
+      bucket: point.bucket.slice(0, 10),
+      value: point.total_tokens,
+    }))
     return trendSpec(points, mode, locale, {
-      grouped: true,
       label: t('Total Tokens'),
+      formatBucket:
+        props.granularity === 'month'
+          ? (bucket) => formatMonthLabel(bucket, locale)
+          : undefined,
     })
   }, [props.overview.series, props.granularity, mode, locale, t])
 
   return (
     <InsightsChartCard
+      compact
       title={t('R&D token consumption')}
+      help={
+        <InsightsHelpTip label={t('About department token consumption')}>
+          {t(
+            'Total tokens across the selected departments in each time bucket.'
+          )}
+        </InsightsHelpTip>
+      }
       spec={spec}
       action={
         <ToggleGroup
@@ -116,7 +140,7 @@ export function DepartmentTokenTrend(props: {
             if (next === 'bar' || next === 'line') setMode(next)
           }}
         >
-          <ToggleGroupItem value='bar'>{t('Stacked bars')}</ToggleGroupItem>
+          <ToggleGroupItem value='bar'>{t('Bar chart')}</ToggleGroupItem>
           <ToggleGroupItem value='line'>{t('Line chart')}</ToggleGroupItem>
         </ToggleGroup>
       }

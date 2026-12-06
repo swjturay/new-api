@@ -43,6 +43,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { USER_STATUS } from '@/features/users/constants'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
+import zhCN from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
@@ -67,9 +68,62 @@ vi.mock('../components/insights-chart', () => ({
       firstLine && typeof firstLine === 'object' && 'value' in firstLine
         ? firstLine.value
         : undefined
+    const label =
+      'label' in spec && spec.label && !Array.isArray(spec.label)
+        ? spec.label
+        : undefined
+    const categoryAxis =
+      'axes' in spec &&
+      spec.axes?.find((axis) => 'orient' in axis && axis.orient === 'bottom')
+    const categoryLabel =
+      categoryAxis && 'label' in categoryAxis && categoryAxis.label
+    const valueAxis =
+      'axes' in spec &&
+      spec.axes?.find((axis) => 'orient' in axis && axis.orient === 'left')
+    const axisFormat =
+      valueAxis && 'label' in valueAxis && valueAxis.label?.formatMethod
     return (
       <div
         data-testid='chart-data'
+        data-axis-ticks={
+          axisFormat
+            ? JSON.stringify(
+                [
+                  '0',
+                  '0.1',
+                  '10',
+                  String(10_000 / 6.7),
+                  String(20_000 / 6.7),
+                ].map((tick) => axisFormat(tick))
+              )
+            : undefined
+        }
+        data-categories={
+          categoryLabel && Array.isArray(values)
+            ? JSON.stringify(
+                values.map((datum) =>
+                  categoryLabel.formatMethod?.(datum.bucket)
+                )
+              )
+            : undefined
+        }
+        data-inner-radius={
+          spec.type === 'pie' && 'innerRadius' in spec
+            ? spec.innerRadius
+            : undefined
+        }
+        data-stacked={
+          spec.type === 'bar' && 'stack' in spec ? spec.stack : undefined
+        }
+        data-chart-type={spec.type}
+        data-series-field={'seriesField' in spec ? spec.seriesField : undefined}
+        data-labels={
+          label?.visible && 'formatMethod' in label && Array.isArray(values)
+            ? JSON.stringify(
+                values.map((datum) => label.formatMethod?.('', datum))
+              )
+            : undefined
+        }
         data-formatted-values={
           typeof format === 'function' && Array.isArray(values)
             ? JSON.stringify(values.map((datum) => format(datum)))
@@ -107,7 +161,7 @@ const bootstrap: InsightsBootstrap = {
   coverage: {
     start_date: '2026-07-01',
     end_date: '2026-10-15',
-    has_sub2api_archive: false,
+    has_sub2api_archive: true,
   },
 }
 const overview: DepartmentOverview = {
@@ -187,6 +241,8 @@ async function setup(
     rejectDetails?: () => boolean
     monthlyActualCost?: () => DepartmentDetails['monthly_actual_cost']
     bootstrapAllowed?: boolean
+    overview?: Partial<DepartmentOverview>
+    details?: Partial<DepartmentDetails>
   } = {}
 ) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
@@ -208,7 +264,7 @@ async function setup(
         }
         break
       case '/api/insights/departments/overview':
-        payload = overview
+        payload = { ...overview, ...options.overview }
         break
       case '/api/insights/departments/details':
         if (options.rejectDetails?.()) {
@@ -217,8 +273,12 @@ async function setup(
           })
         }
         payload = options.monthlyActualCost
-          ? { ...details, monthly_actual_cost: options.monthlyActualCost() }
-          : details
+          ? {
+              ...details,
+              ...options.details,
+              monthly_actual_cost: options.monthlyActualCost(),
+            }
+          : { ...details, ...options.details }
         break
       default:
         throw new Error(`Unexpected request: ${url}`)
@@ -228,7 +288,7 @@ async function setup(
   const client = new QueryClient()
   clients.push(client)
   const i18n = createInstance()
-  await i18n.init({ lng: 'en', fallbackLng: 'en', resources: {} })
+  await i18n.init({ lng: 'en', fallbackLng: 'en', resources: { zhCN } })
   const root = createRootRoute()
   const layout = createRoute({
     getParentRoute: () => root,
@@ -263,6 +323,7 @@ async function setup(
 
   return {
     client,
+    i18n,
     visibility,
     selfRequests: () =>
       get.mock.calls.filter(([url]) => url === '/api/user/self'),
@@ -431,7 +492,11 @@ describe('department route access', () => {
       expect(session.params('details').at(-1)).toEqual(filters)
     )
     const overviewCount = session.params('overview').length
-    await user.click(await screen.findByRole('button', { name: 'Members' }))
+    await user.click(
+      within(
+        await screen.findByRole('group', { name: 'Token trend chart type' })
+      ).getByRole('button', { name: 'Line chart' })
+    )
     await user.click(
       screen.getByRole('combobox', { name: 'Performance model' })
     )
@@ -446,7 +511,7 @@ describe('department route access', () => {
     )
     expect(session.params('overview')).toHaveLength(overviewCount)
     expect(session.params('overview').at(-1)).toEqual(filters)
-    expect(screen.getByRole('button', { name: 'Members' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Line chart' })).toHaveAttribute(
       'aria-pressed',
       'true'
     )
@@ -679,66 +744,244 @@ describe('department route access', () => {
   })
 })
 
-it('plots confirmed monthly actual costs and totals after department details refresh', async () => {
-  let monthlyActualCost: DepartmentDetails['monthly_actual_cost'] = []
-  const session = await setup({ monthlyActualCost: () => monthlyActualCost })
-  await screen.findByRole('heading', { name: 'Members and usage' })
-  await waitFor(() => expect(session.params('details')).toHaveLength(1))
-  expect(
-    screen.queryByRole('img', { name: 'Monthly actual cost' })
-  ).not.toBeInTheDocument()
-
-  monthlyActualCost = [
-    {
-      month: '2026-10',
-      actual_cost: 12.34,
-      platform_cost: 40,
-      completeness: 0.5,
-    },
-    { month: '2026-08', actual_cost: null, platform_cost: 17, completeness: 0 },
-    { month: '2026-09', actual_cost: 0, platform_cost: 23, completeness: 1 },
+it('orders the five dashboard rows and hides normal archive coverage and Pareto', async () => {
+  await setup()
+  await screen.findByRole('heading', { name: 'Model usage share' })
+  const names = [
+    'User count',
+    'Users by department',
+    'R&D token consumption',
+    'Monthly actual cost',
+    'Top 10 users by tokens',
+    'Model usage share',
+    'Department overview',
+    'Department model performance',
   ]
-  await session.client.invalidateQueries({ queryKey: INSIGHTS_QUERY_KEY })
-
-  const chart = within(
-    await screen.findByRole('img', { name: 'Monthly actual cost' })
-  )
-  const chartData = await chart.findByTestId('chart-data')
-  expect(chartData).toHaveTextContent(
-    '[{"bucket":"2026-09","value":0},{"bucket":"2026-10","value":12.34}]'
-  )
-  expect(chartData).toHaveAttribute(
-    'data-formatted-values',
-    '["$0.00","$12.34"]'
-  )
-  expect(screen.getByText('Total $12.34')).toBeVisible()
+  const headings = screen
+    .getAllByRole('heading', { level: 2 })
+    .filter((heading) => names.includes(heading.textContent ?? ''))
+  expect(headings.map((heading) => heading.textContent)).toEqual(names)
+  for (const index of [0, 2, 4]) {
+    const row = headings[index].closest('[data-slot="card"]')?.parentElement
+    expect(row).toHaveClass('items-stretch', 'xl:grid-cols-2')
+    expect(row).toContainElement(headings[index + 1])
+  }
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('heading', { name: 'Pareto analysis' })
+  ).not.toBeInTheDocument()
 })
 
-it('shows an empty cost chart until a month has a confirmed amount, including zero', async () => {
-  let monthlyActualCost: DepartmentDetails['monthly_actual_cost'] = [
-    { month: '2026-08', actual_cost: null, platform_cost: 17, completeness: 0 },
-  ]
-  const session = await setup({ monthlyActualCost: () => monthlyActualCost })
+it('warns when coverage is incomplete even with an archive', async () => {
+  await setup({
+    overview: {
+      coverage: {
+        ...overview.coverage,
+        status: 'partial',
+        detail: 'July data is incomplete.',
+      },
+    },
+  })
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Incomplete data coverage')
+  expect(alert).toHaveTextContent('July data is incomplete.')
+})
 
+it('updates monthly growth and department ring labels when the interface language changes', async () => {
+  const { i18n } = await setup({
+    overview: {
+      user_growth: [{ bucket: '2026-07-01', users: 56 }],
+      member_distribution: [{ id: 'rd', name: 'R&D', count: 56 }],
+    },
+  })
+  const growth = await within(
+    await screen.findByRole('img', { name: 'User count' })
+  ).findByTestId('chart-data')
+  const distribution = await within(
+    await screen.findByRole('img', { name: 'Users by department' })
+  ).findByTestId('chart-data')
+  expect(growth).toHaveAttribute('data-chart-type', 'area')
+  expect(growth).toHaveAttribute('data-labels', '["56"]')
+  expect(growth).toHaveAttribute('data-categories', '["Jul 2026"]')
+  expect(distribution).toHaveAttribute('data-inner-radius', '0.45')
+  expect(distribution).toHaveAttribute('data-labels', '[["R&D","56"]]')
+
+  await act(() => i18n.changeLanguage('zhCN'))
+  expect(screen.getByRole('img', { name: '用户数' })).toContainElement(growth)
+  expect(growth).toHaveAttribute('data-categories', '["2026年07月"]')
+  expect(distribution).toHaveAttribute('data-labels', '[["R&D","56人"]]')
+})
+
+it('uses month-filtered model ring labels and stacks all months in bar mode', async () => {
+  await setup({
+    details: {
+      model_series: [
+        {
+          bucket: '2026-07-01',
+          models: [
+            {
+              model_id: 'gpt-5',
+              name: 'GPT-5',
+              platform: 'OpenAI',
+              total_tokens: 824,
+              usage_count: 1,
+            },
+          ],
+        },
+        {
+          bucket: '2026-08-01',
+          models: [
+            {
+              model_id: 'claude',
+              name: 'Claude',
+              platform: 'Anthropic',
+              total_tokens: 176,
+              usage_count: 1,
+            },
+          ],
+        },
+      ],
+    },
+  })
+  const chart = within(
+    await screen.findByRole('img', { name: 'Model usage share' })
+  )
+  const data = await chart.findByTestId('chart-data')
+  expect(data).toHaveAttribute('data-inner-radius', '0.45')
+  expect(data).toHaveAttribute(
+    'data-labels',
+    '[["OpenAI","82.4%"],["Anthropic","17.6%"]]'
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: 'Model usage month' }))
+  await user.click(await screen.findByRole('option', { name: 'Aug 2026' }))
+  expect(data).toHaveAttribute('data-labels', '[["Anthropic","100%"]]')
+  await user.click(
+    within(
+      screen.getByRole('group', { name: 'Model usage chart type' })
+    ).getByRole('button', { name: 'Bar chart' })
+  )
   expect(
-    await screen.findByRole('heading', { name: 'Monthly actual cost' })
-  ).toBeVisible()
+    screen.queryByRole('combobox', { name: 'Model usage month' })
+  ).not.toBeInTheDocument()
+  expect(data).toHaveAttribute('data-stacked', 'true')
+  expect(data).toHaveAttribute('data-series-field', 'name')
+  expect(data).toHaveAttribute('data-categories', '["Jul 2026","Aug 2026"]')
+})
+
+it('labels the single aggregate token series and switches it from bars to a line', async () => {
+  await setup({
+    overview: {
+      series: [
+        {
+          bucket: '2026-07-01',
+          total_tokens: 59_200_000_000,
+          output_tokens: 0,
+          cache_hit_rate: null,
+          departments: [
+            { id: 'rd', name: 'R&D', total_tokens: 29_000_000_000 },
+          ],
+        },
+      ],
+    },
+  })
+  const chart = within(
+    await screen.findByRole('img', { name: 'R&D token consumption' })
+  )
+  const data = await chart.findByTestId('chart-data')
+  expect(data).toHaveAttribute('data-chart-type', 'bar')
+  expect(data).not.toHaveAttribute('data-series-field')
+  expect(data).toHaveTextContent(
+    '[{"bucket":"2026-07-01","value":59200000000}]'
+  )
+  expect(data).toHaveAttribute('data-labels', '["59.2B"]')
+  await userEvent.click(screen.getByRole('button', { name: 'Line chart' }))
+  expect(data).toHaveAttribute('data-chart-type', 'line')
+  expect(data).toHaveAttribute('data-labels', '["59.2B"]')
+})
+
+it('shows ranked users in an ordered list and switches to a specific month', async () => {
+  await setup({
+    details: {
+      member_pareto: [
+        {
+          id: 1,
+          name: 'Alex',
+          department: 'R&D',
+          tokens: 1000,
+          ratio: 0.2,
+          cumulative_ratio: 1,
+        },
+        {
+          id: 2,
+          name: 'Blair',
+          department: 'Ops',
+          tokens: 4000,
+          ratio: 0.8,
+          cumulative_ratio: 0.8,
+        },
+      ],
+      monthly_members: [
+        {
+          bucket: '2026-07-01',
+          members: [
+            { id: 1, name: 'Alex', department: 'R&D', total_tokens: 1000 },
+          ],
+        },
+      ],
+    },
+  })
+  const list = await screen.findByRole('list', {
+    name: 'Top 10 users by tokens',
+  })
+  expect(list.tagName).toBe('OL')
+  const names = () =>
+    within(list)
+      .getAllByRole('button')
+      .map((button) => button.getAttribute('aria-label'))
+  expect(names()).toEqual([
+    'Blair · Ops · Total Tokens: 4,000',
+    'Alex · R&D · Total Tokens: 1,000',
+  ])
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: 'Heavy user month' }))
+  await user.click(await screen.findByRole('option', { name: 'Jul 2026' }))
+  expect(names()).toEqual(['Alex · R&D · Total Tokens: 1,000'])
+})
+
+it('plots only closed confirmed costs and switches the default yuan display to USD', async () => {
+  let monthlyActualCost: DepartmentDetails['monthly_actual_cost'] = []
+  const session = await setup({ monthlyActualCost: () => monthlyActualCost })
+  await screen.findByRole('heading', { name: 'Monthly actual cost' })
   expect(
     screen.queryByRole('img', { name: 'Monthly actual cost' })
   ).not.toBeInTheDocument()
-  expect(screen.queryByText('Total $0.00')).not.toBeInTheDocument()
 
   monthlyActualCost = [
-    ...monthlyActualCost,
+    { month: '2026-10', actual_cost: 999, platform_cost: 40, completeness: 1 },
+    { month: '2026-08', actual_cost: null, platform_cost: 17, completeness: 0 },
     { month: '2026-09', actual_cost: 0, platform_cost: 23, completeness: 1 },
+    { month: '2026-07', actual_cost: 6760, platform_cost: 40, completeness: 1 },
   ]
   await session.client.invalidateQueries({ queryKey: INSIGHTS_QUERY_KEY })
 
   const chart = within(
     await screen.findByRole('img', { name: 'Monthly actual cost' })
   )
-  expect(await chart.findByTestId('chart-data')).toHaveTextContent(
-    '[{"bucket":"2026-09","value":0}]'
+  const data = await chart.findByTestId('chart-data')
+  expect(data).toHaveTextContent(
+    '[{"bucket":"2026-07","value":6760},{"bucket":"2026-09","value":0}]'
   )
-  expect(screen.getByText('Total $0.00')).toBeVisible()
+  expect(data).toHaveAttribute('data-formatted-values', '["¥4.53万","¥0.00万"]')
+  expect(data).toHaveAttribute('data-labels', '["¥4.53万","¥0.00万"]')
+  expect(data).toHaveAttribute(
+    'data-axis-ticks',
+    '["¥0","¥0.67","¥67","¥1万","¥2万"]'
+  )
+  expect(screen.getByText('¥4.53万')).toBeVisible()
+
+  await userEvent.click(screen.getByRole('button', { name: 'US dollar' }))
+  expect(data).toHaveAttribute('data-formatted-values', '["$6,760.00","$0.00"]')
+  expect(data).toHaveAttribute('data-labels', '["$6.76K","$0.00"]')
+  expect(screen.getByText('$6,760.00')).toBeVisible()
 })

@@ -28,40 +28,62 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { cn } from '@/lib/utils'
 
 const InsightsChart = lazy(() => import('./insights-chart'))
 
 export function InsightsChartCard(props: {
   title: string
+  help?: ReactNode
   description?: string
   action?: ReactNode
   spec?: ISpec
+  children?: ReactNode
+  compact?: boolean
 }) {
   const id = useId()
 
   return (
     <Card className='min-w-0'>
-      <CardHeader className='flex flex-wrap items-start justify-between gap-3'>
-        <div className='space-y-1'>
-          <CardTitle>
-            <h2 id={id}>{props.title}</h2>
-          </CardTitle>
-          {props.description && (
-            <CardDescription>{props.description}</CardDescription>
-          )}
-        </div>
+      <CardHeader className='flex flex-wrap items-start justify-between gap-x-3 gap-y-1'>
+        <CardTitle
+          className={
+            props.compact
+              ? 'flex min-h-8 items-center gap-1.5 font-semibold'
+              : undefined
+          }
+        >
+          <h2 id={id}>{props.title}</h2>
+          {props.help}
+        </CardTitle>
         {props.action}
-      </CardHeader>
-      <CardContent>
-        {props.spec ? (
-          <div role='img' aria-labelledby={id} className='h-80 min-w-0'>
-            <Suspense fallback={<LoadingState />}>
-              <InsightsChart spec={props.spec} />
-            </Suspense>
-          </div>
-        ) : (
-          <EmptyState className='min-h-80' />
+        {props.description && (
+          <CardDescription
+            className={cn('basis-full', props.compact && 'text-xs leading-5')}
+          >
+            {props.description}
+          </CardDescription>
         )}
+      </CardHeader>
+      <CardContent
+        className={props.compact && !props.children ? 'mt-auto' : undefined}
+      >
+        {props.children ??
+          (props.spec ? (
+            <div
+              role='img'
+              aria-labelledby={id}
+              className={cn('min-w-0', props.compact ? 'h-[280px]' : 'h-80')}
+            >
+              <Suspense fallback={<LoadingState />}>
+                <InsightsChart spec={props.spec} />
+              </Suspense>
+            </div>
+          ) : (
+            <EmptyState
+              className={props.compact ? 'min-h-[280px]' : 'min-h-80'}
+            />
+          ))}
       </CardContent>
     </Card>
   )
