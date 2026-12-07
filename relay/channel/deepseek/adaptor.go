@@ -48,6 +48,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err := applyDeepSeekV4ClaudeThinkingSuffix(info, claudeRequest); err != nil {
 		return nil, err
 	}
+	ensureDeepSeekClaudeThinkingPlaceholders(info, claudeRequest)
 	return claudeRequest, nil
 }
 
@@ -116,6 +117,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err := applyDeepSeekV4OpenAIThinkingSuffix(info, request); err != nil {
 		return nil, err
 	}
+	ensureDeepSeekChatReasoningPlaceholders(info, request)
 
 	return request, nil
 }
