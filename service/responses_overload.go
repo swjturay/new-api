@@ -12,12 +12,93 @@ import (
 	"github.com/samber/hot"
 )
 
-const ErrorCodePreOutputOverload types.ErrorCode = "pre_output_overload"
-const MaxPreOutputSwitches = 4
+const (
+	ErrorCodePreOutputOverload          types.ErrorCode = "pre_output_overload"
+	ErrorCodeAccountCapacityUnavailable types.ErrorCode = "account_capacity_unavailable"
+	MaxPreOutputSwitches                                = 4
+	DefaultOverloadCooldown                             = 20 * time.Second
+	DefaultCapacityCooldown                             = 15 * time.Second
+	MinCapacityCooldown                                 = 15 * time.Second
+	MaxCapacityCooldown                                 = 60 * time.Second
+)
 
 // Cooldown is advisory and local to this gateway. Attempt exclusion is strict
 // and request-scoped, even if the cooldown expires during the request.
-var channelCooldowns = hot.NewHotCache[int, bool](hot.LRU, 100_000).WithTTL(20 * time.Second).WithJanitor().Build()
+var channelCooldowns = hot.NewHotCache[int, time.Time](hot.LRU, 100_000).WithTTL(MaxCapacityCooldown).WithJanitor().Build()
+
+func SetChannelCooldown(channelID int, duration time.Duration) {
+	if channelID <= 0 || duration <= 0 {
+		return
+	}
+	if duration > MaxCapacityCooldown {
+		duration = MaxCapacityCooldown
+	}
+	channelCooldowns.Set(channelID, time.Now().Add(duration))
+}
+
+func IsChannelCoolingDown(channelID int) bool {
+	if channelID <= 0 {
+		return false
+	}
+	expiresAt, found, _ := channelCooldowns.Get(channelID)
+	if !found {
+		return false
+	}
+	if !time.Now().Before(expiresAt) {
+		channelCooldowns.Delete(channelID)
+		return false
+	}
+	return true
+}
+
+func CoolingDownChannelIDs() []int {
+	now := time.Now()
+	keys := channelCooldowns.Keys()
+	active := make([]int, 0, len(keys))
+	for _, id := range keys {
+		expiresAt, found, _ := channelCooldowns.Get(id)
+		if !found {
+			continue
+		}
+		if now.Before(expiresAt) {
+			active = append(active, id)
+		} else {
+			channelCooldowns.Delete(id)
+		}
+	}
+	return active
+}
+
+func IsAccountCapacityUnavailable(err *types.NewAPIError) bool {
+	if err == nil || err.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+	if strings.EqualFold(string(err.GetErrorCode()), string(ErrorCodeAccountCapacityUnavailable)) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no eligible account") || strings.Contains(msg, "account_capacity_unavailable")
+}
+
+func CapacityCooldownDuration(err *types.NewAPIError) time.Duration {
+	if err == nil || err.RetryAfter <= 0 {
+		return DefaultCapacityCooldown
+	}
+	if err.RetryAfter < MinCapacityCooldown {
+		return MinCapacityCooldown
+	}
+	if err.RetryAfter > MaxCapacityCooldown {
+		return MaxCapacityCooldown
+	}
+	return err.RetryAfter
+}
+
+func ShouldTransientCooldown(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.GetErrorCode() == ErrorCodePreOutputOverload || IsAccountCapacityUnavailable(err)
+}
 
 func IsUpstreamOverload(upstream types.OpenAIError, status int) bool {
 	code, _ := upstream.Code.(string)

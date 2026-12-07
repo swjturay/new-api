@@ -594,3 +594,59 @@ func TestAlphaSearchStripsServiceTier(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.JSONEq(t, `{"model":"gpt-4o","query":"weather"}`, string(wire))
 }
+
+func TestAccountCapacityUnavailableCooldownAndFailover(t *testing.T) {
+	h := newResponsesTestGateway(t, 2)
+	common.RetryTimes = 2
+	// Ensure 503 is retryable in global retry settings (matches production).
+	prevRetry := operation_setting.AutomaticRetryStatusCodeRanges
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("429,500-599"))
+	t.Cleanup(func() { operation_setting.AutomaticRetryStatusCodeRanges = prevRetry })
+
+	var hosts []string
+	h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+		hosts = append(hosts, r.URL.Host)
+		if r.URL.Host == "ch-0.invalid" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "240")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"message":"No eligible account currently has capacity for this request.","type":"openai_error","code":"account_capacity_unavailable"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, responsesAnswer("resp_ok"))
+	})
+
+	// First request hits ch-0 -> 503 account_capacity_unavailable -> skips ch-0 and fails over to ch-1.
+	w1 := h.request("/v1/responses", `{"model":"gpt-4o","input":"hi","stream":true}`, relayTestToken)
+	require.Equal(t, http.StatusOK, w1.Code, w1.Body.String())
+	assert.Equal(t, []string{"ch-0.invalid", "ch-1.invalid"}, hosts)
+	assert.True(t, service.IsChannelCoolingDown(h.ids[0]))
+
+	// Subsequent request skips cooled-down ch-0 on the first attempt and goes directly to ch-1.
+	hosts = nil
+	w2 := h.request("/v1/responses", `{"model":"gpt-4o","input":"hi again","stream":true}`, relayTestToken)
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+	assert.Equal(t, []string{"ch-1.invalid"}, hosts)
+}
+
+func TestSingleChannel429DoesNotRepeatAndPreserves429(t *testing.T) {
+	h := newResponsesTestGateway(t, 1)
+	common.RetryTimes = 2
+	prevRetry := operation_setting.AutomaticRetryStatusCodeRanges
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("429,500-599"))
+	t.Cleanup(func() { operation_setting.AutomaticRetryStatusCodeRanges = prevRetry })
+
+	var attempts int
+	h.client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"message":"Resource has been exhausted (e.g. check quota).","type":"rate_limit_error","code":"resource_exhausted"}}`)
+	})
+
+	w := h.request("/v1/responses", `{"model":"gpt-4o","input":"hi","stream":false}`, relayTestToken)
+	assert.Equal(t, 1, attempts, "sole rate-limited channel must not be hammered repeatedly on 429")
+	assert.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "Resource has been exhausted")
+}

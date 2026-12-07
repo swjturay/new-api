@@ -1212,9 +1212,22 @@ func FailTaskInfo(reason string) *TaskInfo {
 }
 
 // StripServiceTier removes every top-level occurrence, including escaped keys.
-// Build an owned result only after the first removal. Member offsets let us
-// copy retained values verbatim without moving the rest for each duplicate.
 func StripServiceTier(data []byte) []byte {
+	return StripTopLevelField(data, "service_tier")
+}
+
+// StripEnableThinking removes every top-level occurrence of enable_thinking,
+// including escaped keys, so non-OpenAI client fields are not rejected by
+// OpenAI / Codex / CPR upstreams.
+func StripEnableThinking(data []byte) []byte {
+	return StripTopLevelField(data, "enable_thinking")
+}
+
+// StripTopLevelField removes every top-level occurrence of fieldName, including
+// escaped keys. Build an owned result only after the first removal. Member
+// offsets let us copy retained values verbatim without moving the rest for each
+// duplicate.
+func StripTopLevelField(data []byte, fieldName string) []byte {
 	start := bytes.IndexByte(data, '{')
 	if start < 0 {
 		return data
@@ -1228,7 +1241,7 @@ func StripServiceTier(data []byte) []byte {
 	kept := false
 	root.ForEach(func(key, value ojson.Result) bool {
 		next := value.Index + len(value.Raw)
-		if key.Str == "service_tier" {
+		if key.Str == fieldName {
 			if out == nil {
 				out = make([]byte, 0, len(data))
 				out = append(out, data[:end]...)

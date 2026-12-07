@@ -213,7 +213,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
-			if newAPIError.GetErrorCode() != service.ErrorCodePreOutputOverload {
+			if newAPIError == nil {
 				newAPIError = channelErr
 			}
 			break
@@ -281,6 +281,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				}
 			}
 			continue
+		}
+		if service.IsAccountCapacityUnavailable(newAPIError) || newAPIError.StatusCode == http.StatusTooManyRequests {
+			retryParam.ExcludeChannelIDs = attempted
+			if retryParam.TokenGroup == "auto" {
+				groups := service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+				if index := slices.Index(groups, service.RequestPolicy(c).SelectedGroup); index >= 0 {
+					common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, index)
+				}
+			}
 		}
 		retryParam.IncreaseRetry()
 	}

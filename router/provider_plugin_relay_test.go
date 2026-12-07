@@ -1186,6 +1186,10 @@ func TestPluginConverterMapsVendorErrors(t *testing.T) {
 			registerRelayPlugin(t, strings.ReplaceAll(vendorPlugin, "%KEY%", "relay-vendor"))
 			harness.upstream.respond = respondWith(tc.status, "application/json", tc.reply)
 			harness.install(t, harness.pluginChannel("relay-vendor", "sk-static"))
+			backup := harness.pluginChannel("relay-vendor", "sk-static-backup")
+			backup.Id = 0
+			require.NoError(t, backup.Insert())
+			model.InitChannelCache()
 
 			outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 

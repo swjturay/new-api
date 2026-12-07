@@ -50,6 +50,7 @@ type ClaudeMediaMessage struct {
 	Input     any    `json:"input,omitempty"`
 	Content   any    `json:"content,omitempty"`
 	ToolUseId string `json:"tool_use_id,omitempty"`
+	ToolName  string `json:"tool_name,omitempty"`
 }
 
 // ThinkingText accepts native Anthropic blocks and compatible providers' effort text aliases.

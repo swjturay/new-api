@@ -90,38 +90,43 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
 	if err.GetErrorCode() == ErrorCodePreOutputOverload {
-		channelCooldowns.Set(channelError.ChannelId, true)
-	} else if channelError.AutoBan {
-		upstream, _ := err.RelayError.(types.OpenAIError)
-		disable := ShouldDisableChannel(err)
-		code := string(err.GetErrorCode())
-		message := upstream.Message
-		if message == "" {
-			message = err.Error()
+		SetChannelCooldown(channelError.ChannelId, DefaultOverloadCooldown)
+	} else {
+		if IsAccountCapacityUnavailable(err) {
+			SetChannelCooldown(channelError.ChannelId, CapacityCooldownDuration(err))
 		}
-		checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
-		checkZhipu := channelError.ChannelType == constant.ChannelTypeZhipu_v4 && RelayErrorSource(err) == "upstream"
-		frequency, quota := false, false
-		if checkZhipu {
-			frequency, quota = zhipuRelayLimitSignals(code, upstream.Type, message)
-		}
-		checkZhipuQuota := quota && !channelError.IsMultiKey && zhipu.enabled && zhipu.autoLinkage
-		if !frequency && (checkCPR || checkZhipuQuota || disable) {
-			reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
-			gopool.Go(func() {
-				if checkZhipuQuota && handleZhipuRelayQuota(channelError) {
-					return
-				}
-				if checkCPR && refreshCPRAfterQuotaError(channelError.ChannelId, code, upstream.Type, message) {
-					return
-				}
-				if disable {
-					if checkZhipu {
-						reason = zhipuRedactor(channelError.UsingKey).Replace(reason)
+		if channelError.AutoBan {
+			upstream, _ := err.RelayError.(types.OpenAIError)
+			disable := ShouldDisableChannel(err)
+			code := string(err.GetErrorCode())
+			message := upstream.Message
+			if message == "" {
+				message = err.Error()
+			}
+			checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
+			checkZhipu := channelError.ChannelType == constant.ChannelTypeZhipu_v4 && RelayErrorSource(err) == "upstream"
+			frequency, quota := false, false
+			if checkZhipu {
+				frequency, quota = zhipuRelayLimitSignals(code, upstream.Type, message)
+			}
+			checkZhipuQuota := quota && !channelError.IsMultiKey && zhipu.enabled && zhipu.autoLinkage
+			if !frequency && (checkCPR || checkZhipuQuota || disable) {
+				reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
+				gopool.Go(func() {
+					if checkZhipuQuota && handleZhipuRelayQuota(channelError) {
+						return
 					}
-					DisableChannel(channelError, reason)
-				}
-			})
+					if checkCPR && refreshCPRAfterQuotaError(channelError.ChannelId, code, upstream.Type, message) {
+						return
+					}
+					if disable {
+						if checkZhipu {
+							reason = zhipuRedactor(channelError.UsingKey).Replace(reason)
+						}
+						DisableChannel(channelError, reason)
+					}
+				})
+			}
 		}
 	}
 

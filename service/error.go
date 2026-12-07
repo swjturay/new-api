@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
@@ -97,7 +98,37 @@ func RelayHTTPError(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Resp
 	return RelayErrorHandler(c.Request.Context(), resp, false)
 }
 
+func parseRetryAfterHeader(resp *http.Response) time.Duration {
+	if resp == nil || resp.Header == nil {
+		return 0
+	}
+	if msRaw := strings.TrimSpace(resp.Header.Get("Retry-After-Ms")); msRaw != "" {
+		if ms, err := strconv.ParseInt(msRaw, 10, 64); err == nil && ms > 0 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	raw := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseFloat(raw, 64); err == nil && secs > 0 {
+		return time.Duration(secs * float64(time.Second))
+	}
+	if until, err := http.ParseTime(raw); err == nil {
+		if delta := time.Until(until); delta > 0 {
+			return delta
+		}
+	}
+	return 0
+}
+
 func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool, responses *gin.Context) (newApiErr *types.NewAPIError) {
+	retryAfter := parseRetryAfterHeader(resp)
+	defer func() {
+		if newApiErr != nil && retryAfter > 0 && newApiErr.RetryAfter == 0 {
+			newApiErr.RetryAfter = retryAfter
+		}
+	}()
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
 	defer CloseResponseBodyGracefully(resp)

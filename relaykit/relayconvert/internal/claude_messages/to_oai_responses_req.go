@@ -188,6 +188,15 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 						"file_data": source,
 					})
 				}
+			case "tool_reference":
+				partType := "input_text"
+				if role == "assistant" {
+					partType = "output_text"
+				}
+				contentParts = append(contentParts, map[string]any{
+					"type": partType,
+					"text": claudeToolReferenceSummary(block),
+				})
 			case "tool_use":
 				flushContent()
 				arguments, err := kitutil.Marshal(block.Input)
@@ -310,12 +319,25 @@ func claudeToolResultToResponsesOutput(content any) (any, error) {
 			if source := claudeSourceURL(block.Source); source != "" {
 				parts = append(parts, map[string]any{"type": "input_file", "file_data": source})
 			}
+		case "tool_reference":
+			parts = append(parts, map[string]any{"type": "input_text", "text": claudeToolReferenceSummary(block)})
 		}
 	}
 	if len(parts) == 0 {
 		return content, nil
 	}
 	return parts, nil
+}
+
+func claudeToolReferenceSummary(block dto.ClaudeMediaMessage) string {
+	name := strings.TrimSpace(block.ToolName)
+	if name == "" {
+		name = strings.TrimSpace(block.Name)
+	}
+	if name == "" {
+		return "[tool_reference]"
+	}
+	return fmt.Sprintf("[tool_reference: %s]", name)
 }
 
 func claudeSourceURL(source *dto.ClaudeMessageSource) string {

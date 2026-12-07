@@ -191,7 +191,7 @@ func selectHealthyChannel(groups []string, modelName string, priority int, filte
 		}
 		if fallback == nil {
 			fallback, fallbackIndex = candidate, i
-			healthyFilters = append(slices.Clip(filters), dto.ExcludeChannels(channelCooldowns.Keys()))
+			healthyFilters = append(slices.Clip(filters), dto.ExcludeChannels(CoolingDownChannelIDs()))
 		}
 		healthy, err := model.GetRandomSatisfiedChannel(group, modelName, priority, healthyFilters)
 		if err != nil {
@@ -209,8 +209,7 @@ func selectHealthyChannel(groups []string, modelName string, priority int, filte
 }
 
 func channelCoolingDown(id int) bool {
-	_, found, _ := channelCooldowns.Get(id)
-	return found
+	return IsChannelCoolingDown(id)
 }
 
 func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []string) {

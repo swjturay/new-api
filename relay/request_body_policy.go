@@ -10,6 +10,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -67,6 +68,26 @@ func applyReasoningCap(info *relaycommon.RelayInfo, request dto.Request) error {
 	return nil
 }
 
+func shouldStripEnableThinking(info *relaycommon.RelayInfo, format types.RelayFormat) bool {
+	if info == nil {
+		return false
+	}
+	if format != types.RelayFormatOpenAI &&
+		format != types.RelayFormatOpenAIResponses &&
+		format != types.RelayFormatOpenAIResponsesCompaction {
+		return false
+	}
+	switch info.ChannelType {
+	case constant.ChannelTypeOpenAI,
+		constant.ChannelTypeAzure,
+		constant.ChannelTypeCodex,
+		constant.ChannelTypeSub2API,
+		constant.ChannelTypeAdvancedCustom:
+		return true
+	}
+	return false
+}
+
 // Enforce route and effort limits on the actual wire format, after converters,
 // request plugins and parameter overrides have finished.
 func finalizeRequestPolicy(info *relaycommon.RelayInfo, data []byte) ([]byte, error) {
@@ -88,6 +109,9 @@ func finalizeRequestPolicy(info *relaycommon.RelayInfo, data []byte) ([]byte, er
 	}
 	if !info.ChannelOtherSettings.AllowServiceTier {
 		data = relaycommon.StripServiceTier(data)
+	}
+	if shouldStripEnableThinking(info, format) {
+		data = relaycommon.StripEnableThinking(data)
 	}
 	cap := info.MaxReasoningEffort
 	if cap == "" {
