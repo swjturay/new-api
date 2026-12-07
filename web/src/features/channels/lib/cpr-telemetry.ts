@@ -22,7 +22,12 @@ import type { StatusVariant } from '@/components/status-badge'
 
 import type { ChannelCPRTelemetry } from '../types'
 
-export type CPRFilter = 'normal' | 'quota_exhausted' | 'error' | 'high_overload'
+export type CPRFilter =
+  | 'normal'
+  | 'quota_exhausted'
+  | 'quota_paused'
+  | 'error'
+  | 'high_overload'
 
 export function matchesCPRFilter(
   data: ChannelCPRTelemetry | null | undefined,
@@ -43,6 +48,8 @@ export function cprHealth(
       return { label: t('Normal'), variant: 'success' }
     case 'quota_exhausted':
       return { label: t('Quota exhausted'), variant: 'danger' }
+    case 'quota_paused':
+      return { label: t('Quota Paused'), variant: 'warning' }
     case 'error':
       return { label: t('Credential error'), variant: 'danger' }
     case 'protected':

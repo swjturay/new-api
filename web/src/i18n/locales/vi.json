@@ -5426,6 +5426,7 @@
     "Quota consumed before charging users": "Hạn mức tiêu thụ trước khi tính phí người dùng",
     "Quota Distribution": "Phân bổ hạn ngạch",
     "Quota exhausted": "Đã hết hạn mức",
+    "Quota Paused": "Tạm dừng do hạn mức",
     "Quota given to invited users": "Hạn mức được cấp cho người dùng được mời",
     "Quota given to invited users ({{formattedQuota}})": "Hạn mức cấp cho người dùng được mời ({{formattedQuota}})",
     "Quota given to users who invite others": "Limit for users inviting others",

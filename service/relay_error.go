@@ -128,6 +128,20 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
 }
 
+func isCPRQuotaSignal(code, kind, message string) bool {
+	message = strings.ToLower(message)
+	if strings.Contains(message, "no eligible account") || strings.Contains(message, "no eligible gateway account has quota") {
+		return true
+	}
+	for _, value := range []string{code, kind} {
+		switch value {
+		case "quota_exhausted", "insufficient_quota", "usage_limit_reached", "account_pool_quota_exhausted":
+			return true
+		}
+	}
+	return false
+}
+
 // Zhipu can return the same HTTP status for provider overload and an
 // exhausted subscription window. The provider code takes precedence over text.
 func zhipuRelayLimitSignals(code, kind, message string) (frequency, quota bool) {

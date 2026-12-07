@@ -346,6 +346,47 @@ it('renders CPR rows, scopes pills to the loaded page, and refreshes telemetry a
   )
 })
 
+it('shows the quota pause in the row and dialog and filters it separately from exhaustion', async () => {
+  localStorage.setItem('channels:view-mode', 'table')
+  await renderChannelsPage(async () => {}, [
+    {
+      ...channel('paused-channel'),
+      id: 1,
+      cpr_telemetry: {
+        status: 'quota_paused',
+        weekly_used_percent: 90,
+        limit_reached: false,
+        requests_1h: 0,
+      },
+    },
+    {
+      ...channel('exhausted-channel'),
+      id: 2,
+      cpr_telemetry: { status: 'quota_exhausted' },
+    },
+    channel('prod'),
+  ])
+  const user = userEvent.setup()
+  const filter = screen.getByRole('button', { name: 'Quota Paused 1' })
+  expect(
+    screen.getByRole('button', { name: 'Quota exhausted 1' })
+  ).toBeVisible()
+  await user.click(filter)
+  expect(filter).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByText('exhausted-channel')).not.toBeInTheDocument()
+  const row = screen.getByRole('row', { name: /paused-channel/ })
+  const cell = within(row).getByRole('button', { name: /Quota Paused/ })
+  await user.click(cell)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'CPR account details',
+  })
+  expect(within(dialog).getByText('Quota Paused')).toBeVisible()
+  expect(within(dialog).getByRole('progressbar')).toHaveAttribute(
+    'aria-valuenow',
+    '90'
+  )
+})
+
 it('shows the overview and subscription column when CPR is configured without telemetry on the page', async () => {
   localStorage.setItem('channels:view-mode', 'table')
   await renderChannelsPage(async () => {}, [channel('prod')], true)

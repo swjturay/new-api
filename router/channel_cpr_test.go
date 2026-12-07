@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -91,6 +94,8 @@ func TestCPRChannelSync(t *testing.T) {
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = oldTransport })
 	state, reason, rules := "quota_exhausted", "null", "[]"
+	pausedWindows := "[]"
+	limitReached := false
 	enabled, fail, ambiguous := true, false, false
 	var badState, accountText string
 	var pageBasedKeys bool
@@ -131,7 +136,7 @@ func TestCPRChannelSync(t *testing.T) {
 				fmt.Fprintf(w, `{"code":200,"data":{"items":[%s{"id":"other","groups":[{"id":"%s"}],"status":"normal","enabled":true}],"page":{"page":1,"totalPages":2}}}`, bad, group)
 			} else {
 				assert.Equal(t, "2", r.URL.Query().Get("page"))
-				fmt.Fprintf(w, `{"code":200,"data":{"items":[{"id":"acct","name":%q,"notes":%q,"email":%q,"errorMessage":%q,"planType":"pro","planTypeDisplay":"Pro","enabled":%t,"status":"%s","errorReason":%s,"groups":[{"id":"grp"}],"outboundProxyId":"proxy","accessTokenExpiresAt":"2026-12-14T15:09:21+08:00","capacity":{"usedSlots":2},"quota":{"credits":{"hasCredits":true,"balance":"25294.8349405000"},"protectionRules":%s,"windows":[{"role":"primary","accountWide":true,"windowSeconds":604800,"usedPercent":34,"resetAtDisplay":"2026-12-10 15:26:55"}]}}],"page":{"page":2,"totalPages":2}}}`, accountText, accountText, accountText, accountText, enabled, state, reason, rules)
+				fmt.Fprintf(w, `{"code":200,"data":{"items":[{"id":"acct","name":%q,"notes":%q,"email":%q,"errorMessage":%q,"planType":"pro","planTypeDisplay":"Pro","enabled":%t,"status":"%s","errorReason":%s,"groups":[{"id":"grp"}],"outboundProxyId":"proxy","accessTokenExpiresAt":"2026-12-14T15:09:21+08:00","capacity":{"usedSlots":2},"quota":{"credits":{"hasCredits":true,"balance":"25294.8349405000"},"protectionRules":%s,"pausedWindows":%s,"limitReached":%t,"windows":[{"role":"primary","accountWide":true,"windowSeconds":604800,"usedPercent":34,"resetAtDisplay":"2026-12-10 15:26:55"}]}}],"page":{"page":2,"totalPages":2}}}`, accountText, accountText, accountText, accountText, enabled, state, reason, rules, pausedWindows, limitReached)
 			}
 		case "/api/admin/proxies":
 			if fail {
@@ -254,6 +259,35 @@ func TestCPRChannelSync(t *testing.T) {
 	request("GET", "/cpr/status", 200, &runtime)
 	assert.Empty(t, runtime.LastError)
 	assert.Equal(t, response.Telemetry.SyncedAt, runtime.LastSyncedAt)
+	state, pausedWindows = "quota_paused", `["codex:604800s"]`
+	request("POST", "/cpr/sync", http.StatusOK, &summary)
+	assert.Equal(t, 1, summary.AutoDisabled)
+	paused := get(0)
+	require.NotNil(t, paused.GetCPRTelemetry())
+	assert.Equal(t, "quota_paused", paused.GetCPRTelemetry().Status)
+	assert.False(t, paused.GetCPRTelemetry().LimitReached)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, paused.Status)
+	assert.Equal(t, "CPR account quota_paused", paused.GetOtherInfo()["status_reason"])
+	assert.Equal(t, "CPR account quota_paused", paused.GetBalanceDetail().Error)
+	assert.False(t, abilityEnabled())
+
+	state, reason = "normal", `"access_token_expired"`
+	request("POST", path, http.StatusOK, &response)
+	assert.Equal(t, "quota_paused", response.Telemetry.Status, "a paused window takes precedence over an error reason")
+	limitReached = true
+	request("POST", path, http.StatusOK, &response)
+	assert.Equal(t, "quota_exhausted", response.Telemetry.Status)
+	enabled = false
+	request("POST", path, http.StatusOK, &response)
+	assert.Equal(t, "disabled", response.Telemetry.Status)
+
+	enabled, limitReached, pausedWindows, reason = true, false, "[]", "null"
+	request("POST", "/cpr/sync", http.StatusOK, &summary)
+	assert.Equal(t, 1, summary.AutoEnabled)
+	assert.Equal(t, "normal", get(0).GetCPRTelemetry().Status)
+	assert.Equal(t, common.ChannelStatusEnabled, get(0).Status)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, get(1).Status)
+	assert.True(t, abilityEnabled())
 	rules = `["rule"]`
 	request("POST", path, 200, &response)
 	assert.Equal(t, "protected", response.Telemetry.Status)
@@ -286,9 +320,9 @@ func TestCPRChannelSync(t *testing.T) {
 	request("POST", "/cpr/sync", 200, &summary)
 	assert.Equal(t, 1, summary.AutoEnabled)
 	assert.Equal(t, common.ChannelStatusManuallyDisabled, get(1).Status)
-	// An explicitly exhausted relay account triggers a confirmed sync before
-	// the next scheduled run. A subsequent manual sync observes no transition.
-	state = "quota_exhausted"
+	// A no-eligible-account 503 triggers a confirmed sync before the next
+	// scheduled run. A subsequent manual sync observes no transition.
+	state, pausedWindows = "quota_paused", `["codex:604800s"]`
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	oldErrorLog := constant.ErrorLogEnabled
@@ -296,7 +330,12 @@ func TestCPRChannelSync(t *testing.T) {
 	constant.ErrorLogEnabled = false
 	refreshed := make(chan struct{})
 	relayRefresh = refreshed
-	signal := types.WithOpenAIError(types.OpenAIError{Type: "usage_limit_reached", Message: "weekly limit"}, 429)
+	signal := service.RelayHTTPError(ctx, &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponses}, &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Body: io.NopCloser(strings.NewReader(
+			`{"error":{"type":"service_unavailable_error","message":"The gateway found no eligible account for this request."}}`,
+		)),
+	})
 	service.ProcessChannelError(ctx, types.ChannelError{ChannelId: id, AutoBan: true}, signal, nil)
 	select {
 	case <-refreshed:
@@ -306,7 +345,7 @@ func TestCPRChannelSync(t *testing.T) {
 	request("POST", "/cpr/sync", 200, &summary)
 	assert.Zero(t, summary.AutoDisabled)
 	assert.Equal(t, common.ChannelStatusAutoDisabled, get(0).Status)
-	state = "normal"
+	state, pausedWindows = "normal", "[]"
 	request("POST", path, 200, &response)
 	t.Setenv("CPR_SYNC_AUTO_LINKAGE", "false")
 	service.ConfigureCPRTelemetry()

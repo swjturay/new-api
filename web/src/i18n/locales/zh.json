@@ -5426,6 +5426,7 @@
     "Quota consumed before charging users": "向用户收费前消耗的配额",
     "Quota Distribution": "消耗分布",
     "Quota exhausted": "额度耗尽",
+    "Quota Paused": "配额暂停",
     "Quota given to invited users": "授予被邀请用户的配额",
     "Quota given to invited users ({{formattedQuota}})": "授予被邀请用户的配额（{{formattedQuota}}）",
     "Quota given to users who invite others": "授予邀请其他用户的配额",

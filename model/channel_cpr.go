@@ -55,14 +55,21 @@ func (channel *Channel) GetCPRTelemetry() *ChannelCPRTelemetry {
 	return telemetry
 }
 
+func (t *ChannelCPRTelemetry) IsUnschedulable() bool {
+	switch t.Status {
+	case "quota_exhausted", "quota_paused", "disabled", "error":
+		return true
+	}
+	return false
+}
+
 func (t *ChannelCPRTelemetry) balanceDetail() *ChannelBalanceDetail {
 	detail := &ChannelBalanceDetail{}
 	detail.Windows = []jsplugin.BalanceWindow{}
 	if t.WeeklyUsedPercent != nil {
 		detail.Windows = append(detail.Windows, jsplugin.BalanceWindow{Name: map[string]string{"en": "Weekly quota", "zh": "周额度"}, Used: *t.WeeklyUsedPercent, Limit: 100, Unit: "%", ResetAt: t.WeeklyResetAt})
 	}
-	switch t.Status {
-	case "quota_exhausted", "disabled", "error":
+	if t.IsUnschedulable() {
 		detail.Error = "CPR account " + t.Status
 	}
 	return detail

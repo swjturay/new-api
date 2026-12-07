@@ -130,13 +130,19 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
 			envelope.Error.Message = responseBodyPreview
 		}
-		if IsUpstreamOverload(envelope.Error, resp.StatusCode) {
+		// Keep CPR's quota signal available to the relay error handler.
+		cprQuota := resp.StatusCode == http.StatusServiceUnavailable && isCPRQuotaSignal("", "", envelope.Error.Message)
+		if !cprQuota && IsUpstreamOverload(envelope.Error, resp.StatusCode) {
 			return PreOutputOverload(responses, message)
 		}
 	}
 
 	err = common.Unmarshal(responseBody, &errResponse)
 	if err != nil {
+		if resp.StatusCode == http.StatusServiceUnavailable && isCPRQuotaSignal("", "", responseBodyText) {
+			// Preserve the signal without returning the unstructured body.
+			return types.NewOpenAIError(errors.New("The gateway found no eligible account for this request."), types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+		}
 		if showBodyWhenFail {
 			newApiErr.Err = buildErrWithBody("")
 		} else {

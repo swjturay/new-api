@@ -39,6 +39,7 @@ import type { Channel } from '../types'
 const filters: CPRFilter[] = [
   'normal',
   'quota_exhausted',
+  'quota_paused',
   'error',
   'high_overload',
 ]

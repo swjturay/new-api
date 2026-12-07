@@ -5426,6 +5426,7 @@
     "Quota consumed before charging users": "Квота, потребляемая до взимания платы с пользователей",
     "Quota Distribution": "Распределение квоты",
     "Quota exhausted": "Квота исчерпана",
+    "Quota Paused": "Квота приостановлена",
     "Quota given to invited users": "Квота, предоставляемая приглашенным пользователям",
     "Quota given to invited users ({{formattedQuota}})": "Квота, предоставляемая приглашенным пользователям ({{formattedQuota}})",
     "Quota given to users who invite others": "Квота, предоставляемая пользователям, которые приглашают других",

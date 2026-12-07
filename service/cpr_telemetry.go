@@ -108,6 +108,7 @@ type cprAccount struct {
 	Groups                                            []cprGroup
 	Quota                                             struct {
 		LimitReached     bool
+		PausedWindows    []string `json:"pausedWindows"`
 		RateLimitedUntil string
 		ProtectionRules  []common.RawMessage
 		Credits          struct {
@@ -222,6 +223,8 @@ func (a *cprAccount) telemetry(proxy string, now int64, redact *strings.Replacer
 		t.Status = "disabled"
 	case a.Status == "quota_exhausted" || t.LimitReached:
 		t.Status = "quota_exhausted"
+	case a.Status == "quota_paused" || len(a.Quota.PausedWindows) > 0:
+		t.Status = "quota_paused"
 	case a.Status == "error" || t.ErrorReason != "":
 		t.Status = "error"
 	case t.ProtectionRulesCount > 0 || t.RateLimitedUntil != "":
@@ -418,7 +421,7 @@ func (s *cprSync) sync(ctx context.Context, channelID int, requireCPRHost bool) 
 		if acct == nil {
 			continue
 		}
-		if acct.ID == "" || acct.Enabled == nil || !slices.Contains([]string{"normal", "quota_exhausted", "error", "disabled"}, acct.Status) {
+		if acct.ID == "" || acct.Enabled == nil || !slices.Contains([]string{"normal", "quota_exhausted", "quota_paused", "error", "disabled"}, acct.Status) {
 			result.Errors = append(result.Errors, fmt.Sprintf("invalid CPR account state for channel %d", ch.Id))
 			continue
 		}
@@ -458,11 +461,11 @@ func (s *cprSync) sync(ctx context.Context, channelID int, requireCPRHost bool) 
 		}
 		status := common.ChannelStatusAutoDisabled
 		reason := "CPR account " + t.Status
-		switch t.Status {
-		case "normal":
+		switch {
+		case t.Status == "normal":
 			status = common.ChannelStatusEnabled
 			reason = "CPR account recovered"
-		case "error", "quota_exhausted", "disabled":
+		case t.IsUnschedulable():
 		default:
 			continue
 		}
@@ -502,19 +505,6 @@ func refreshCPRAfterQuotaError(channelID int, errCode, errType, message string) 
 	defer cancel()
 	result, err := s.sync(ctx, channelID, true)
 	return err == nil && result.Synced == 1
-}
-
-func isCPRQuotaSignal(code, typ, message string) bool {
-	if strings.Contains(strings.ToLower(message), "no eligible gateway account has quota") {
-		return true
-	}
-	for _, value := range []string{code, typ} {
-		switch value {
-		case "quota_exhausted", "insufficient_quota", "usage_limit_reached", "account_pool_quota_exhausted":
-			return true
-		}
-	}
-	return false
 }
 
 func RunCPRTelemetrySync() {

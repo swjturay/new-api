@@ -17,6 +17,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -363,6 +365,7 @@ func TestCPRQuotaRefreshRequiresConfirmedChannel(t *testing.T) {
 	s := &cprSync{base: url, key: "admin-fixture", status: CPRStatus{Configured: true, AutoLinkage: true}}
 	cpr = s
 	var fail bool
+	accountStatus := "normal"
 	var block chan struct{}
 	var entered chan struct{}
 	s.client = &http.Client{Transport: cprTransport(func(req *http.Request) (*http.Response, error) {
@@ -382,13 +385,40 @@ func TestCPRQuotaRefreshRequiresConfirmedChannel(t *testing.T) {
 			}
 			body = `{"code":200,"data":{"items":[{"prefix":"client-","groups":[{"id":"g"}]}]}}`
 		case "/api/admin/accounts":
-			body = `{"code":200,"data":{"items":[{"id":"account","enabled":true,"status":"normal","groups":[{"id":"g"}]}]}}`
+			body = fmt.Sprintf(`{"code":200,"data":{"items":[{"id":"account","enabled":true,"status":%q,"groups":[{"id":"g"}]}]}}`, accountStatus)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	refresh := func(code, message string) bool { return refreshCPRAfterQuotaError(ch.Id, code, "", message) }
 	require.True(t, refresh("account_pool_quota_exhausted", ""))
 	require.True(t, refresh("", "No eligible GATEWAY account has quota available"))
+	const noEligible = "The gateway found no eligible account for this request."
+	assert.True(t, isCPRQuotaSignal("", "", strings.ToUpper(noEligible)))
+	for _, tc := range []struct {
+		status, body string
+		want         int
+	}{
+		{"normal", `{"error":{"type":"service_unavailable_error","message":"` + noEligible + `"}}`, common.ChannelStatusEnabled},
+		{"quota_paused", noEligible, common.ChannelStatusAutoDisabled},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			accountStatus = tc.status
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			err := RelayHTTPError(c, &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponses}, &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			require.Equal(t, "upstream", RelayErrorSource(err))
+			require.True(t, refresh(string(err.GetErrorCode()), err.Error()))
+			stored, errDB := model.GetChannelById(ch.Id, false)
+			require.NoError(t, errDB)
+			require.NotNil(t, stored.GetCPRTelemetry())
+			assert.Equal(t, tc.status, stored.GetCPRTelemetry().Status)
+			assert.Equal(t, tc.want, stored.Status)
+		})
+	}
+	accountStatus = "normal"
 	require.False(t, refresh("", "unrelated rate limit"))
 	fail = true
 	require.False(t, refresh("quota_exhausted", ""))
