@@ -28,30 +28,54 @@ func requestOpenAI2Zhipu(request dto.GeneralOpenAIRequest) *dto.GeneralOpenAIReq
 			message.SetMediaContent(mediaMessages)
 		}
 		messages = append(messages, dto.Message{
-			Role:       message.Role,
-			Content:    message.Content,
-			ToolCalls:  message.ToolCalls,
-			ToolCallId: message.ToolCallId,
+			Role:             message.Role,
+			Content:          message.Content,
+			Name:             message.Name,
+			ReasoningContent: message.ReasoningContent,
+			ToolCalls:        message.ToolCalls,
+			ToolCallId:       message.ToolCallId,
 		})
 	}
-	str, ok := request.Stop.(string)
-	var Stop []string
-	if ok {
-		Stop = []string{str}
-	} else {
-		Stop, _ = request.Stop.([]string)
-	}
+	// Keep the outbound fields explicit because the shared DTO carries options for other providers.
 	out := &dto.GeneralOpenAIRequest{
-		Model:           request.Model,
-		Stream:          request.Stream,
-		Messages:        messages,
-		Temperature:     request.Temperature,
-		TopP:            request.TopP,
-		Stop:            Stop,
-		Tools:           request.Tools,
-		ToolChoice:      request.ToolChoice,
-		THINKING:        request.THINKING,
-		ReasoningEffort: request.ReasoningEffort,
+		Model:            request.Model,
+		Stream:           request.Stream,
+		StreamOptions:    request.StreamOptions,
+		Messages:         messages,
+		Temperature:      request.Temperature,
+		TopP:             request.TopP,
+		ResponseFormat:   request.ResponseFormat,
+		ParallelTooCalls: request.ParallelTooCalls,
+		Seed:             request.Seed,
+		User:             request.User,
+		PresencePenalty:  request.PresencePenalty,
+		FrequencyPenalty: request.FrequencyPenalty,
+		Tools:            request.Tools,
+		ToolChoice:       request.ToolChoice,
+		THINKING:         request.THINKING,
+		ReasoningEffort:  request.ReasoningEffort,
+	}
+	switch stop := request.Stop.(type) {
+	case string:
+		out.Stop = []string{stop}
+	case []string:
+		if stop != nil {
+			out.Stop = stop
+		}
+	case []any:
+		// JSON arrays decode as []any because Stop has type any.
+		sequences := make([]string, len(stop))
+		for i, value := range stop {
+			sequence, ok := value.(string)
+			if !ok {
+				sequences = nil
+				break
+			}
+			sequences[i] = sequence
+		}
+		if sequences != nil {
+			out.Stop = sequences
+		}
 	}
 	if request.MaxTokens != nil || request.MaxCompletionTokens != nil {
 		maxTokens := request.GetMaxTokens()

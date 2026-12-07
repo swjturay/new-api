@@ -67,6 +67,130 @@ func TestGetRequestURL(t *testing.T) {
 	}
 }
 
+func TestConvertOpenAIRequestPreservesChatFields(t *testing.T) {
+	const requestBody = `{
+		"model":"glm-5.3",
+		"messages":[
+			{"role":"user","name":"customer","content":"Check the weather in Paris."},
+			{"role":"assistant","name":"planner","content":null,"reasoning_content":"Look up the forecast.","reasoning":"other provider format","tool_calls":[{"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}]},
+			{"role":"tool","name":"weather","content":"Rain","tool_call_id":"call_1"},
+			{"role":"assistant","name":"planner","content":"Rain is expected.","reasoning_content":"Report the forecast.","annotations":[{"type":"url_citation"}]},
+			{"role":"user","name":"customer","content":"How about tomorrow?"}
+		],
+		"stream":true,
+		"stream_options":{"include_usage":true},
+		"response_format":{"type":"json_object"},
+		"parallel_tool_calls":false,
+		"seed":0,
+		"user":"weather-client",
+		"presence_penalty":0,
+		"frequency_penalty":0.25,
+		"thinking":{"type":"enabled","clear_thinking":false},
+		"reasoning_effort":"high",
+		"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}],
+		"tool_choice":"auto",
+		"verbosity":"high",
+		"extra_body":{"other_provider_option":true}
+	}`
+	const want = `{
+		"model":"glm-5.3",
+		"messages":[
+			{"role":"user","name":"customer","content":"Check the weather in Paris."},
+			{"role":"assistant","name":"planner","content":null,"reasoning_content":"Look up the forecast.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}]},
+			{"role":"tool","name":"weather","content":"Rain","tool_call_id":"call_1"},
+			{"role":"assistant","name":"planner","content":"Rain is expected.","reasoning_content":"Report the forecast."},
+			{"role":"user","name":"customer","content":"How about tomorrow?"}
+		],
+		"stream":true,
+		"stream_options":{"include_usage":true},
+		"response_format":{"type":"json_object"},
+		"parallel_tool_calls":false,
+		"seed":0,
+		"user":"weather-client",
+		"presence_penalty":0,
+		"frequency_penalty":0.25,
+		"thinking":{"type":"enabled","clear_thinking":false},
+		"reasoning_effort":"high",
+		"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}],
+		"tool_choice":"auto"
+	}`
+	var request dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(requestBody, &request))
+	adaptor := Adaptor{}
+	converted, err := adaptor.ConvertOpenAIRequest(nil, nil, &request)
+	require.NoError(t, err)
+	body, err := common.Marshal(converted)
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(body))
+}
+
+func TestConvertOpenAIRequestNormalizesImageURLs(t *testing.T) {
+	const requestBody = `{
+		"model":"glm-4.6v",
+		"messages":[{"role":"user","name":"customer","content":[
+			{"type":"text","text":"Compare these images."},
+			{"type":"image_url","image_url":{"url":"data:image/png;base64,Zm9v"}},
+			{"type":"image_url","image_url":{"url":"https://example.com/photo.png","detail":"high"}}
+		]}]
+	}`
+	var request dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(requestBody, &request))
+	adaptor := Adaptor{}
+	converted, err := adaptor.ConvertOpenAIRequest(nil, nil, &request)
+	require.NoError(t, err)
+	body, err := common.Marshal(converted)
+	require.NoError(t, err)
+	assert.JSONEq(t, strings.Replace(requestBody, "data:image/png;base64,", "", 1), string(body))
+}
+
+func TestConvertOpenAIRequestNormalizesChatOptions(t *testing.T) {
+	adaptor := Adaptor{}
+	for _, tc := range []struct {
+		name      string
+		input     string
+		typedStop []string
+		want      string
+	}{
+		{
+			name:  "string stop and top_p at one",
+			input: `{"stop":"end","top_p":1,"max_completion_tokens":128}`,
+			want:  `{"stop":["end"],"top_p":0.99,"max_tokens":128}`,
+		},
+		{
+			name:  "JSON array stop and top_p above one",
+			input: `{"stop":["a","b"],"top_p":1.5,"max_tokens":64,"max_completion_tokens":128}`,
+			want:  `{"stop":["a","b"],"top_p":0.99,"max_tokens":128}`,
+		},
+		{
+			name:      "typed stop and top_p below one",
+			input:     `{"top_p":0.8,"max_tokens":64}`,
+			typedStop: []string{"x", "y"},
+			want:      `{"stop":["x","y"],"top_p":0.8,"max_tokens":64}`,
+		},
+		{
+			name:  "explicit zero values and null stop",
+			input: `{"stop":null,"top_p":0,"max_completion_tokens":0}`,
+			want:  `{"top_p":0,"max_tokens":0}`,
+		},
+		{name: "omitted options", input: `{}`, want: `{}`},
+		{name: "empty stop array", input: `{"stop":[]}`, want: `{"stop":[]}`},
+		{name: "mixed stop array", input: `{"stop":["a",1]}`, want: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var request dto.GeneralOpenAIRequest
+			require.NoError(t, common.UnmarshalJsonStr(tc.input, &request))
+			if tc.typedStop != nil {
+				request.Stop = tc.typedStop
+			}
+			converted, err := adaptor.ConvertOpenAIRequest(nil, nil, &request)
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, string(body))
+		})
+	}
+}
+
 func TestResponsesRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
