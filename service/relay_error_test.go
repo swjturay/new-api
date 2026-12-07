@@ -783,3 +783,91 @@ func TestZhipuSharedProbeSurvivesCallerCancellation(t *testing.T) {
 	require.NotNil(t, stored.GetZhipuTelemetry())
 	assert.Equal(t, "normal", stored.GetZhipuTelemetry().Status)
 }
+
+func TestRecordRelayErrorLogResolvesAutoGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	useProviderPluginDatabase(t)
+	prevLogDB := model.LOG_DB
+	prevErrLog := constant.ErrorLogEnabled
+	model.LOG_DB = model.DB
+	constant.ErrorLogEnabled = true
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Log{}))
+	t.Cleanup(func() {
+		model.LOG_DB = prevLogDB
+		constant.ErrorLogEnabled = prevErrLog
+	})
+
+	require.NoError(t, model.DB.Create(&model.User{Id: 116, Username: "auto-user", Group: "dept-001"}).Error)
+
+	tests := []struct {
+		name       string
+		ctxGroup   string
+		autoGroup  string
+		usingGroup string
+		nilInfo    bool
+		wantGroup  string
+	}{
+		{
+			name:       "auto token uses resolved relayInfo.UsingGroup",
+			ctxGroup:   "auto",
+			autoGroup:  "dept-001",
+			usingGroup: "dept-001",
+			wantGroup:  "dept-001",
+		},
+		{
+			name:       "auto token falls back to context auto_group when relayInfo.UsingGroup is still auto",
+			ctxGroup:   "auto",
+			autoGroup:  "dept-001",
+			usingGroup: "auto",
+			wantGroup:  "dept-001",
+		},
+		{
+			name:       "auto token with nil relayInfo uses context auto_group",
+			ctxGroup:   "auto",
+			autoGroup:  "dept-001",
+			nilInfo:    true,
+			wantGroup:  "dept-001",
+		},
+		{
+			name:       "auto token before any channel selection keeps auto",
+			ctxGroup:   "auto",
+			autoGroup:  "",
+			usingGroup: "auto",
+			wantGroup:  "auto",
+		},
+		{
+			name:       "explicit token group stays unchanged",
+			ctxGroup:   "shared-deepseek",
+			autoGroup:  "",
+			usingGroup: "shared-deepseek",
+			wantGroup:  "shared-deepseek",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Where("1 = 1").Delete(&model.Log{}).Error)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set("id", 116)
+			c.Set("username", "auto-user")
+			c.Set("token_name", "ble mesh")
+			c.Set("token_id", 141)
+			c.Set("original_model", "gpt-6-astra")
+			c.Set("group", tc.ctxGroup)
+			if tc.autoGroup != "" {
+				common.SetContextKey(c, constant.ContextKeyAutoGroup, tc.autoGroup)
+			}
+			var info *relaycommon.RelayInfo
+			if !tc.nilInfo {
+				info = &relaycommon.RelayInfo{UsingGroup: tc.usingGroup}
+			}
+			apiErr := types.NewOpenAIError(errors.New("overloaded"), types.ErrorCodeBadResponseStatusCode, http.StatusServiceUnavailable)
+			RecordRelayErrorLog(c, 32, apiErr, info)
+
+			var stored model.Log
+			require.NoError(t, model.DB.First(&stored).Error)
+			assert.Equal(t, tc.wantGroup, stored.Group)
+		})
+	}
+}

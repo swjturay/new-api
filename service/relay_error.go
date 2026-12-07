@@ -173,6 +173,23 @@ func handleZhipuRelayQuota(channelError types.ChannelError) bool {
 	return err == nil && result.quotaHandled
 }
 
+func resolveRelayErrorLogGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) string {
+	if relayInfo != nil {
+		if g := strings.TrimSpace(relayInfo.UsingGroup); g != "" && g != "auto" {
+			return g
+		}
+	}
+	if c != nil {
+		if g := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyAutoGroup)); g != "" && g != "auto" {
+			return g
+		}
+		if g := strings.TrimSpace(c.GetString("group")); g != "" {
+			return g
+		}
+	}
+	return ""
+}
+
 // RecordRelayErrorLog writes the error log of a failed relay request when
 // error logs are on. channelId is 0 for a request that reached no channel.
 func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
@@ -183,7 +200,7 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	tokenName := c.GetString("token_name")
 	modelName := c.GetString("original_model")
 	tokenId := c.GetInt("token_id")
-	userGroup := c.GetString("group")
+	userGroup := resolveRelayErrorLogGroup(c, relayInfo)
 	other := model.NewLogOther()
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
