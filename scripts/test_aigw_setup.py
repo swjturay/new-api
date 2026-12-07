@@ -466,6 +466,125 @@ class SetupTests(unittest.TestCase):
         ])
         self.assertEqual(self.config(self.claude)["env"]["ANTHROPIC_BASE_URL"], "https://gateway.example")
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell is unavailable on Windows")
+    def test_shell_portable_python_prefers_domestic_mirrors_and_falls_back(self):
+        import tarfile
+
+        # Build a minimal valid tar.gz containing python/bin/python3 forwarding to sys.executable.
+        archive_path = self.home / "valid-python.tar.gz"
+        stub_dir = self.home / "stub-tree"
+        (stub_dir / "python" / "bin").mkdir(parents=True)
+        stub_py = stub_dir / "python" / "bin" / "python3"
+        stub_py.write_text('#!/bin/sh\nexec "$AIGW_TEST_PYTHON" "$@"\n', encoding="utf-8")
+        stub_py.chmod(0o700)
+        with tarfile.open(archive_path, "w:gz") as tf:
+            tf.add(stub_dir / "python", arcname="python")
+
+        # Determine the expected asset/sha256 for this host so we can verify exact URLs & checksum matching.
+        os_name = subprocess.check_output(["uname", "-s"], text=True).strip()
+        arch = subprocess.check_output(["uname", "-m"], text=True).strip()
+        spec_map = {
+            ("Linux", "x86_64"): ("cpython-3.14.7+20260825-x86_64-unknown-linux-gnu-install_only.tar.gz",
+                                  "d68dfa9c5d37afec0a4c8ffbf5c20d05d34492bd4561c94d7c3c7578e21a7f71"),
+            ("Linux", "amd64"): ("cpython-3.14.7+20260825-x86_64-unknown-linux-gnu-install_only.tar.gz",
+                                 "d68dfa9c5d37afec0a4c8ffbf5c20d05d34492bd4561c94d7c3c7578e21a7f71"),
+            ("Linux", "aarch64"): ("cpython-3.14.7+20260825-aarch64-unknown-linux-gnu-install_only.tar.gz",
+                                   "bd5e9541a62fd1143270a38c2c1cdb94c7a1015c6d104aefa9e12ab5f80370b2"),
+            ("Linux", "arm64"): ("cpython-3.14.7+20260825-aarch64-unknown-linux-gnu-install_only.tar.gz",
+                                 "bd5e9541a62fd1143270a38c2c1cdb94c7a1015c6d104aefa9e12ab5f80370b2"),
+            ("Darwin", "x86_64"): ("cpython-3.14.7+20260825-x86_64-apple-darwin-install_only.tar.gz",
+                                   "25fa61a196fee9b19e56a17ae68db40c11eabc57d0f3127bdded442651e14e80"),
+            ("Darwin", "arm64"): ("cpython-3.14.7+20260825-aarch64-apple-darwin-install_only.tar.gz",
+                                  "4c4a4114bc35f9d76d194fd72f43d8375b2f30686ddfe6b40c9258cfe6c16e40"),
+        }
+        if (os_name, arch) not in spec_map:
+            self.skipTest(f"Unsupported host architecture: {os_name} {arch}")
+        asset, expected_sha = spec_map[(os_name, arch)]
+        encoded_asset = asset.replace("+", "%2B")
+
+        bin_dir = self.home / "mirror-bin"
+        bin_dir.mkdir()
+        # Shadow python3/python so find_python fails and download_python runs.
+        for name in ("python3", "python"):
+            blocker = bin_dir / name
+            blocker.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            blocker.chmod(0o700)
+
+        # Fake curl: npmmirror fails download, NJU returns bad content (checksum fail), GitHub returns valid tarball.
+        fake_curl = bin_dir / "curl"
+        fake_curl.write_text(
+            '#!/bin/sh\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in --url) url=$2; shift ;; -o) target=$2; shift ;; esac\n'
+            '  shift\n'
+            'done\n'
+            'printf "%s\\n" "$url" >> "$AIGW_TEST_DOWNLOADS"\n'
+            'case "$url" in\n'
+            '  https://cdn.npmmirror.com/*)\n'
+            '    exit 22\n'
+            '    ;;\n'
+            '  https://mirror.nju.edu.cn/*)\n'
+            '    printf "corrupt-archive" > "$target"\n'
+            '    ;;\n'
+            '  https://github.com/*)\n'
+            '    cp "$AIGW_TEST_ARCHIVE" "$target"\n'
+            '    ;;\n'
+            '  *)\n'
+            '    cp "$AIGW_TEST_SCRIPTS/${url##*/}" "$target"\n'
+            '    ;;\n'
+            'esac\n',
+            encoding="utf-8",
+        )
+        fake_curl.chmod(0o700)
+
+        # Fake sha256sum: return expected_sha only when file matches valid tarball, else mismatch.
+        fake_sha = bin_dir / "sha256sum"
+        fake_sha.write_text(
+            '#!/bin/sh\n'
+            'if cmp -s "$1" "$AIGW_TEST_ARCHIVE"; then\n'
+            '  printf "%s  %s\\n" "$AIGW_TEST_SHA256" "$1"\n'
+            'else\n'
+            '  printf "0000000000000000000000000000000000000000000000000000000000000000  %s\\n" "$1"\n'
+            'fi\n',
+            encoding="utf-8",
+        )
+        fake_sha.chmod(0o700)
+
+        downloads = self.home / "mirror-downloads"
+        env = self.env.copy()
+        env.update(
+            PATH=str(bin_dir) + os.pathsep + env["PATH"],
+            XDG_CACHE_HOME=str(self.home / "cache"),
+            AIGW_TEST_PYTHON=sys.executable,
+            AIGW_TEST_SCRIPTS=str(SCRIPT_DIR),
+            AIGW_TEST_DOWNLOADS=str(downloads),
+            AIGW_TEST_ARCHIVE=str(archive_path),
+            AIGW_TEST_SHA256=expected_sha,
+        )
+        result = subprocess.run(
+            ["sh", str(SCRIPT_DIR / "aigw-setup.sh"), "https://gateway.example/v1/", API_KEY,
+             "claude", "--yes", "--skip-verify"], env=env, capture_output=True, text=True, check=False,
+        )
+        messages = result.stdout + result.stderr
+        self.assertNotIn(API_KEY, messages)
+        self.assertEqual(result.returncode, 0, messages)
+        self.assertEqual(downloads.read_text(encoding="utf-8").splitlines()[:3], [
+            f"https://cdn.npmmirror.com/binaries/python-build-standalone/20260825/{encoded_asset}",
+            f"https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/20260825/{asset}",
+            f"https://github.com/astral-sh/python-build-standalone/releases/download/20260825/{asset}",
+        ])
+        self.assertIn("SHA-256 校验失败，尝试下一个下载源", messages)
+        self.assertEqual(self.config(self.claude)["env"]["ANTHROPIC_BASE_URL"], "https://gateway.example")
+
+    def test_powershell_portable_python_mirror_sources_order(self):
+        content = (SCRIPT_DIR / "aigw-setup.ps1").read_text(encoding="utf-8")
+        huawei = content.find("https://repo.huaweicloud.com/python/$pythonVersion/$asset")
+        npmmirror = content.find("https://cdn.npmmirror.com/binaries/python/$pythonVersion/$asset")
+        official = content.find("https://www.python.org/ftp/python/$pythonVersion/$asset")
+        self.assertGreater(huawei, 0)
+        self.assertGreater(npmmirror, huawei)
+        self.assertGreater(official, npmmirror)
+
 
 if __name__ == "__main__":
     unittest.main()

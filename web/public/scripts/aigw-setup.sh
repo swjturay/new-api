@@ -3,9 +3,10 @@ set +x
 set -eu
 umask 077
 
-SCRIPT_VERSION="2026.12.06"
+SCRIPT_VERSION="2026.12.07"
 TOMLI_WHEEL="tomli-2.2.1-py3-none-any.whl"
-PYTHON_VERSION="3.14.7+20260825"
+PYTHON_RELEASE="20260825"
+PYTHON_VERSION="3.14.7+${PYTHON_RELEASE}"
 PYTHON_CACHE_ROOT="${XDG_CACHE_HOME:-${HOME:-.}/.cache}/aigw/python/${PYTHON_VERSION}"
 
 die() {
@@ -85,6 +86,33 @@ runtime_spec() {
   esac
 }
 
+verify_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$1" | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$1" | awk '{print $1}')
+  else
+    die "缺少 sha256sum 或 shasum，无法校验便携 Python"
+  fi
+  [ "$actual" = "$2" ]
+}
+
+try_download_python_source() {
+  src_url=$1
+  src_label=$2
+  rm -f "$archive"
+  if ! download "$src_url" "$archive" "$src_label" 180; then
+    printf '%s\n' "[aigw] ${src_label}不可用，尝试下一个下载源" >&2
+    return 1
+  fi
+  if ! verify_sha256 "$archive" "$PYTHON_SHA256"; then
+    rm -f "$archive"
+    printf '%s\n' "[aigw] ${src_label} SHA-256 校验失败，尝试下一个下载源" >&2
+    return 1
+  fi
+  return 0
+}
+
 download_python() {
   runtime_spec
   mkdir -p "$PYTHON_CACHE_ROOT"
@@ -93,16 +121,21 @@ download_python() {
   python_path="$PYTHON_CACHE_ROOT/python/bin/python3"
   if ! usable_python "$python_path"; then
     printf '%s\n' "[aigw] 未找到可用的 Python 3.8+，准备便携运行时" >&2
-    url="https://github.com/astral-sh/python-build-standalone/releases/download/20260825/${PYTHON_ASSET}"
-    download "$url" "$archive" "便携 Python（首次运行需要）" 180 || die "便携 Python 下载失败；请检查网络，或安装 Python 3.8+ 后重试"
-    if command -v sha256sum >/dev/null 2>&1; then
-      actual=$(sha256sum "$archive" | awk '{print $1}')
-    elif command -v shasum >/dev/null 2>&1; then
-      actual=$(shasum -a 256 "$archive" | awk '{print $1}')
-    else
-      die "缺少 sha256sum 或 shasum，无法校验便携 Python"
+    case "$PYTHON_ASSET" in
+      *+*) python_asset_encoded="${PYTHON_ASSET%%+*}%2B${PYTHON_ASSET#*+}" ;;
+      *) python_asset_encoded="$PYTHON_ASSET" ;;
+    esac
+    if ! try_download_python_source \
+      "https://cdn.npmmirror.com/binaries/python-build-standalone/${PYTHON_RELEASE}/${python_asset_encoded}" \
+      "便携 Python（npmmirror 镜像，首次运行需要）" \
+      && ! try_download_python_source \
+      "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/${PYTHON_RELEASE}/${PYTHON_ASSET}" \
+      "便携 Python（南京大学镜像，首次运行需要）" \
+      && ! try_download_python_source \
+      "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RELEASE}/${PYTHON_ASSET}" \
+      "便携 Python（GitHub 官方源，首次运行需要）"; then
+      die "便携 Python 下载或校验失败；请检查网络，或安装 Python 3.8+ 后重试"
     fi
-    [ "$actual" = "$PYTHON_SHA256" ] || die "便携 Python SHA-256 校验失败"
     tar -xzf "$archive" -C "$PYTHON_CACHE_ROOT" || die "便携 Python 解压失败"
     chmod -R u+rwX,go-rwx "$PYTHON_CACHE_ROOT"
   fi

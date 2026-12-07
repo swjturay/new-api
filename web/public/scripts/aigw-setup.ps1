@@ -8,7 +8,7 @@ if ([Enum]::IsDefined([Net.SecurityProtocolType], 'Tls13')) {
 [Net.ServicePointManager]::SecurityProtocol = $protocol
 try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
 
-$scriptVersion = '2026.12.06'
+$scriptVersion = '2026.12.07'
 $tomliWheel = 'tomli-2.2.1-py3-none-any.whl'
 $pythonVersion = '3.13.15'
 
@@ -84,9 +84,29 @@ function Get-PortablePython([string]$TempRoot) {
   }
 
   $archive = Join-Path $TempRoot $asset
-  Invoke-SetupDownload "https://www.python.org/ftp/python/$pythonVersion/$asset" $archive 'portable Python' 300
-  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $sha256) {
-    Fail 'Portable Python SHA-256 verification failed.'
+  $sources = @(
+    @{ Uri = "https://repo.huaweicloud.com/python/$pythonVersion/$asset"; Label = 'portable Python (Huawei Cloud mirror)' },
+    @{ Uri = "https://cdn.npmmirror.com/binaries/python/$pythonVersion/$asset"; Label = 'portable Python (npmmirror)' },
+    @{ Uri = "https://www.python.org/ftp/python/$pythonVersion/$asset"; Label = 'portable Python (python.org)' }
+  )
+  $verified = $false
+  foreach ($source in $sources) {
+    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    try {
+      Invoke-SetupDownload $source.Uri $archive $source.Label 300
+    } catch {
+      Write-Host "[aigw] $($source.Label) unavailable, trying next download source."
+      continue
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -eq $sha256) {
+      $verified = $true
+      break
+    }
+    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    Write-Host "[aigw] $($source.Label) SHA-256 verification failed, trying next download source."
+  }
+  if (-not $verified) {
+    Fail 'Portable Python download or SHA-256 verification failed across all sources. Check the network or install Python 3.8 or newer.'
   }
   $runtime = Join-Path $TempRoot 'python'
   Expand-Archive -LiteralPath $archive -DestinationPath $runtime

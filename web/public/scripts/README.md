@@ -1,6 +1,6 @@
 # AIGW one-click setup
 
-Version 2026.12.06. Use your gateway’s HTTPS URL as the endpoint. The launchers use Python 3.8 or newer and can download a checksum-verified portable interpreter if needed. For Python versions without `tomllib`, they also download the checksum-pinned `tomli` wheel. No pip installation is required.
+Version 2026.12.07. Use your gateway’s HTTPS URL as the endpoint. The launchers use Python 3.8 or newer and can download a checksum-verified portable interpreter if needed (trying domestic mirrors first and falling back to official upstream releases: Huawei Cloud → npmmirror → python.org on Windows; npmmirror → NJU mirror → GitHub on macOS/Linux). For Python versions without `tomllib`, they also download the checksum-pinned `tomli` wheel. No pip installation is required.
 
 ## Run setup
 
