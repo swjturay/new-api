@@ -53,6 +53,7 @@ import { QuickSetupDialog } from '@/features/keys/components/dialogs/quick-setup
 import { API_KEY_STATUS } from '@/features/keys/constants'
 import type { ApiKey } from '@/features/keys/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { MOTION_TRANSITION } from '@/lib/motion'
@@ -69,6 +70,7 @@ import { AnnouncementsPanel } from './announcements-panel'
 import { ApiInfoPanel } from './api-info-panel'
 import { FAQPanel } from './faq-panel'
 import { PerformanceHealthPanel } from './performance-health-panel'
+import { SubscriptionUsagePanel } from './subscription-usage-panel'
 import { SummaryCards } from './summary-cards'
 import { UptimePanel } from './uptime-panel'
 
@@ -480,6 +482,7 @@ export function OverviewDashboard() {
   const setupGuideId = useId()
   const setupGuideToggleRef = useRef<HTMLButtonElement>(null)
   const user = useAuthStore((state) => state.auth.user)
+  const isWalletVisible = useIsSidebarModuleVisible('/wallet')
   const { items: apiInfoItems } = useApiInfo()
   const {
     apiInfo: showApiInfoPanel,
@@ -516,8 +519,8 @@ export function OverviewDashboard() {
   const activeKey =
     preferredKey?.status === API_KEY_STATUS.ENABLED ? preferredKey : null
 
-  const startSteps = useMemo<StartStep[]>(
-    () => [
+  const startSteps = useMemo<StartStep[]>(() => {
+    const steps: StartStep[] = [
       {
         title: t('Create API Key'),
         description: t('Create a key for your app or service'),
@@ -525,23 +528,25 @@ export function OverviewDashboard() {
         icon: KeyRound,
         completed: Boolean(preferredKey),
       },
-      {
+    ]
+    if (isWalletVisible) {
+      steps.push({
         title: t('Add credits'),
         description: t('Keep enough balance before production traffic'),
         to: '/wallet',
         icon: CreditCard,
         completed: remainQuota > 0 || usedQuota > 0,
-      },
-      {
-        title: t('Send a request'),
-        description: t('Verify routing with Playground or your client'),
-        to: '/playground',
-        icon: TerminalSquare,
-        completed: requestCount > 0,
-      },
-    ],
-    [preferredKey, remainQuota, requestCount, t, usedQuota]
-  )
+      })
+    }
+    steps.push({
+      title: t('Send a request'),
+      description: t('Verify routing with Playground or your client'),
+      to: '/playground',
+      icon: TerminalSquare,
+      completed: requestCount > 0,
+    })
+    return steps
+  }, [isWalletVisible, preferredKey, remainQuota, requestCount, t, usedQuota])
 
   const quickActions = useMemo<QuickAction[]>(
     () => [
@@ -820,6 +825,8 @@ export function OverviewDashboard() {
           )}
 
           <SummaryCards />
+
+          <SubscriptionUsagePanel />
 
           {showContentPanels && (
             <CardStaggerContainer

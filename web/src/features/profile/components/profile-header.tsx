@@ -24,9 +24,11 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatCompactNumber, formatQuota } from '@/lib/format'
 import { getRoleLabel } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 
 import { getDisplayName } from '../lib'
 import type { UserProfile } from '../types'
@@ -42,6 +44,7 @@ interface ProfileHeaderProps {
 
 export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
   const { t } = useTranslation()
+  const isWalletVisible = useIsSidebarModuleVisible('/wallet')
 
   if (loading) {
     return (
@@ -91,13 +94,17 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
     icon: typeof WalletCards
     tone: IconBadgeTone
   }[] = [
-    {
-      label: t('Current Balance'),
-      value: formatQuota(profile.quota),
-      description: t('Remaining quota'),
-      icon: WalletCards,
-      tone: 'success',
-    },
+    ...(isWalletVisible
+      ? [
+          {
+            label: t('Current Balance'),
+            value: formatQuota(profile.quota),
+            description: t('Remaining quota'),
+            icon: WalletCards,
+            tone: 'success' as IconBadgeTone,
+          },
+        ]
+      : []),
     {
       label: t('Total Usage'),
       value: formatQuota(profile.used_quota),
@@ -163,7 +170,12 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
         </div>
       </CardContent>
       <div className='border-t'>
-        <div className='divide-border/60 grid grid-cols-3 divide-x'>
+        <div
+          className={cn(
+            'divide-border/60 grid divide-x',
+            stats.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+          )}
+        >
           {stats.map((item) => (
             <div key={item.label} className='min-w-0 px-3 py-3 sm:px-5 sm:py-4'>
               <div className='flex items-center gap-2'>

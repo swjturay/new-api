@@ -72,8 +72,19 @@ export const userSubscriptionSchema = z.object({
 
 export type UserSubscription = z.infer<typeof userSubscriptionSchema>
 
+export interface SubscriptionPlanSummary {
+  id: number
+  title: string
+  subtitle?: string
+  vendor_ids?: number[]
+  quota_reset_period?: 'never' | 'daily' | 'weekly' | 'monthly' | 'custom'
+  quota_reset_custom_seconds?: number
+  sort_order?: number
+}
+
 export interface UserSubscriptionRecord {
   subscription: UserSubscription
+  plan?: SubscriptionPlanSummary
 }
 
 // ============================================================================

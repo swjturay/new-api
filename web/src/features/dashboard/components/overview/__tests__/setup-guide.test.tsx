@@ -80,6 +80,17 @@ beforeEach(() => {
         return { data: { success: true, data: ['gpt-4o-mini'] } }
       case '/api/data/self':
         return { data: { success: true, data: [] } }
+      case '/api/subscription/self':
+        return {
+          data: {
+            success: true,
+            data: {
+              billing_preference: 'subscription_first',
+              subscriptions: [],
+              all_subscriptions: [],
+            },
+          },
+        }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
@@ -290,5 +301,109 @@ describe('overview setup guide', () => {
       await screen.findByRole('dialog', { name: 'One-Click Agent Setup' })
     ).toBeVisible()
     expect(post).toHaveBeenCalledWith('/api/token/11/key')
+  })
+
+  it('hides wallet credit and renders active subscription usage in subscription-only mode', async () => {
+    const user = userEvent.setup()
+    const futureEnd = Math.floor(Date.now() / 1000) + 86400 * 30
+    const nextReset = Math.floor(Date.now() / 1000) + 3600 * 6
+    const expiredEnd = Math.floor(Date.now() / 1000) - 3600
+
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'sub-user',
+      role: 1,
+      quota: 0,
+      used_quota: 0,
+      request_count: 0,
+    })
+
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url === '/api/status') {
+        return {
+          data: {
+            data: {
+              api_info_enabled: false,
+              announcements_enabled: false,
+              faq_enabled: false,
+              uptime_kuma_enabled: false,
+              SidebarModulesAdmin: JSON.stringify({
+                personal: { enabled: true, topup: false },
+              }),
+            },
+          },
+        }
+      }
+      if (url === '/api/subscription/self') {
+        const activeSub = {
+          subscription: {
+            id: 21,
+            user_id: 1,
+            plan_id: 3,
+            status: 'active',
+            start_time: futureEnd - 86400 * 60,
+            end_time: futureEnd,
+            amount_total: 150000000,
+            amount_used: 37500000,
+            next_reset_time: nextReset,
+          },
+          plan: {
+            id: 3,
+            title: 'GPT模型订阅-300额度',
+            subtitle: 'OpenAI / GPT 每日 $300 额度',
+            quota_reset_period: 'daily',
+            sort_order: 10,
+          },
+        }
+        const expiredSub = {
+          subscription: {
+            id: 19,
+            user_id: 1,
+            plan_id: 6,
+            status: 'expired',
+            start_time: expiredEnd - 86400 * 30,
+            end_time: expiredEnd,
+            amount_total: 2500000,
+            amount_used: 500000,
+          },
+          plan: {
+            id: 6,
+            title: 'DeepSeek模型订阅-5额度',
+            quota_reset_period: 'daily',
+            sort_order: 40,
+          },
+        }
+        return {
+          data: {
+            success: true,
+            data: {
+              billing_preference: 'subscription_first',
+              subscriptions: [activeSub],
+              all_subscriptions: [expiredSub, activeSub],
+            },
+          },
+        }
+      }
+      return originalGet?.(url)
+    })
+
+    await renderOverview()
+
+    expect(await screen.findByText('GPT模型订阅-300额度')).toBeVisible()
+    expect(screen.getByText('Used 25%')).toBeVisible()
+    expect(screen.queryByText('Credit remaining')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Wallet' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Add credits')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('DeepSeek模型订阅-5额度')
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show inactive (1)' })
+    )
+    expect(await screen.findByText('DeepSeek模型订阅-5额度')).toBeVisible()
   })
 })

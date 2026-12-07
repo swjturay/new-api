@@ -354,8 +354,19 @@ func (s *UserSubscription) BeforeUpdate(tx *gorm.DB) error {
 	return nil
 }
 
+type SubscriptionPlanSummary struct {
+	Id                      int       `json:"id"`
+	Title                   string    `json:"title"`
+	Subtitle                string    `json:"subtitle,omitempty"`
+	VendorIDs               VendorIDs `json:"vendor_ids,omitempty"`
+	QuotaResetPeriod        string    `json:"quota_reset_period,omitempty"`
+	QuotaResetCustomSeconds int64     `json:"quota_reset_custom_seconds,omitempty"`
+	SortOrder               int       `json:"sort_order"`
+}
+
 type SubscriptionSummary struct {
-	Subscription *UserSubscription `json:"subscription"`
+	Subscription *UserSubscription        `json:"subscription"`
+	Plan         *SubscriptionPlanSummary `json:"plan,omitempty"`
 }
 
 type SubscriptionResetResult struct {
@@ -1003,11 +1014,43 @@ func buildSubscriptionSummaries(subs []UserSubscription) []SubscriptionSummary {
 	if len(subs) == 0 {
 		return []SubscriptionSummary{}
 	}
+	planSummaries := make(map[int]*SubscriptionPlanSummary)
+	if DB != nil {
+		planIDSet := make(map[int]struct{}, len(subs))
+		planIDs := make([]int, 0, len(subs))
+		for _, sub := range subs {
+			if sub.PlanId <= 0 {
+				continue
+			}
+			if _, exists := planIDSet[sub.PlanId]; !exists {
+				planIDSet[sub.PlanId] = struct{}{}
+				planIDs = append(planIDs, sub.PlanId)
+			}
+		}
+		if len(planIDs) > 0 {
+			var plans []SubscriptionPlan
+			if err := DB.Where("id IN ?", planIDs).Find(&plans).Error; err == nil {
+				for _, plan := range plans {
+					plan.NormalizeDefaults()
+					planSummaries[plan.Id] = &SubscriptionPlanSummary{
+						Id:                      plan.Id,
+						Title:                   plan.Title,
+						Subtitle:                plan.Subtitle,
+						VendorIDs:               plan.VendorIDs,
+						QuotaResetPeriod:        plan.QuotaResetPeriod,
+						QuotaResetCustomSeconds: plan.QuotaResetCustomSeconds,
+						SortOrder:               plan.SortOrder,
+					}
+				}
+			}
+		}
+	}
 	result := make([]SubscriptionSummary, 0, len(subs))
 	for _, sub := range subs {
 		subCopy := sub
 		result = append(result, SubscriptionSummary{
 			Subscription: &subCopy,
+			Plan:         planSummaries[sub.PlanId],
 		})
 	}
 	return result
