@@ -98,16 +98,13 @@ func RelayHTTPError(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Resp
 	return RelayErrorHandler(c.Request.Context(), resp, false)
 }
 
-func parseRetryAfterHeader(resp *http.Response) time.Duration {
-	if resp == nil || resp.Header == nil {
-		return 0
-	}
-	if msRaw := strings.TrimSpace(resp.Header.Get("Retry-After-Ms")); msRaw != "" {
+func ParseRetryAfterValues(retryAfter, retryAfterMs string) time.Duration {
+	if msRaw := strings.TrimSpace(retryAfterMs); msRaw != "" {
 		if ms, err := strconv.ParseInt(msRaw, 10, 64); err == nil && ms > 0 {
 			return time.Duration(ms) * time.Millisecond
 		}
 	}
-	raw := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	raw := strings.TrimSpace(retryAfter)
 	if raw == "" {
 		return 0
 	}
@@ -120,6 +117,13 @@ func parseRetryAfterHeader(resp *http.Response) time.Duration {
 		}
 	}
 	return 0
+}
+
+func parseRetryAfterHeader(resp *http.Response) time.Duration {
+	if resp == nil || resp.Header == nil {
+		return 0
+	}
+	return ParseRetryAfterValues(resp.Header.Get("Retry-After"), resp.Header.Get("Retry-After-Ms"))
 }
 
 func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool, responses *gin.Context) (newApiErr *types.NewAPIError) {

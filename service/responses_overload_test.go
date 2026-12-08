@@ -69,4 +69,18 @@ func TestCapacityCooldownAndRetryAfterParsing(t *testing.T) {
 		assert.False(t, IsAccountCapacityUnavailable(err429))
 		assert.False(t, ShouldTransientCooldown(err429))
 	})
+
+	t.Run("OverloadCooldownDuration and IsUpstreamOverload", func(t *testing.T) {
+		assert.Equal(t, DefaultOverloadCooldown, OverloadCooldownDuration(0))
+		assert.Equal(t, DefaultOverloadCooldown, OverloadCooldownDuration(5*time.Second))
+		assert.Equal(t, 45*time.Second, OverloadCooldownDuration(45*time.Second))
+		assert.Equal(t, MaxCapacityCooldown, OverloadCooldownDuration(357*time.Second))
+
+		assert.Equal(t, 357*time.Second, ParseRetryAfterValues("357", ""))
+		assert.Equal(t, 357*time.Second, ParseRetryAfterValues("357", "357000"))
+
+		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "server_is_overloaded", Type: "service_unavailable_error"}, 0))
+		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "account_capacity_unavailable", Type: "openai_error"}, 0))
+		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "context_length_exceeded", Type: "invalid_request_error"}, 400))
+	})
 }

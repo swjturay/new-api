@@ -880,3 +880,22 @@ func TestResponsesWebSocketPassThroughServiceTier(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesWSOverloadCooldownHelpers(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+
+	errorFrame := []byte(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","headers":{"retry-after":"357","retry-after-ms":"357000"},"message":"Our servers are currently overloaded."}}`)
+	assert.Equal(t, 357*time.Second, parseResponsesWSOverloadRetryAfter(errorFrame))
+
+	failedFrame := []byte(`{"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"type":"service_unavailable_error","code":"server_is_overloaded","headers":{"Retry-After":"45"}}}}`)
+	assert.Equal(t, 45*time.Second, parseResponsesWSOverloadRetryAfter(failedFrame))
+
+	const chOverload = 998811
+	const chBusiness = 998812
+	assert.True(t, maybeCooldownResponsesWSOverload(c, chOverload, &types.OpenAIError{Type: "service_unavailable_error", Code: "server_is_overloaded"}, 0, errorFrame))
+	assert.True(t, service.IsChannelCoolingDown(chOverload))
+
+	assert.False(t, maybeCooldownResponsesWSOverload(c, chBusiness, &types.OpenAIError{Type: "invalid_request_error", Code: "context_length_exceeded"}, 400, nil))
+	assert.False(t, service.IsChannelCoolingDown(chBusiness))
+}

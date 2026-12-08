@@ -18,6 +18,7 @@ import (
 	appconstant "github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	appmodel "github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -520,6 +521,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 							}
 							info.StreamStatus.MarkFailed(code, rejection.Error.Type, rejection.Status)
 						}
+						if maybeCooldownResponsesWSOverload(c, s.lockedChannelID, rejection.Error, rejection.Status, incoming.body) && s.lastResponseID == "" && state.closeCode == 0 {
+							state.closeCode, state.closeReason = websocket.CloseTryAgainLater, "upstream overloaded"
+						}
 						accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 						s.lastResponseID = responseID
@@ -535,9 +539,17 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						// rejected request; keep the client-facing type stable.
 						rejection.Error = &types.OpenAIError{Type: "invalid_request_error", Message: event.Message, Code: event.Code}
 					}
+					overloaded := maybeCooldownResponsesWSOverload(c, s.lockedChannelID, rejection.Error, rejection.Status, incoming.body)
+					if overloaded && s.lastResponseID == "" && state.closeCode == 0 {
+						state.closeCode, state.closeReason = websocket.CloseTryAgainLater, "upstream overloaded"
+					}
 					rejected := types.WithOpenAIError(*rejection.Error, rejection.Status, types.ErrOptionWithSkipRetry())
 					if rejected.StatusCode < 400 || rejected.StatusCode > 599 {
-						rejected.StatusCode = http.StatusBadRequest
+						if overloaded {
+							rejected.StatusCode = http.StatusServiceUnavailable
+						} else {
+							rejected.StatusCode = http.StatusBadRequest
+						}
 					}
 					return rejected
 				}
@@ -559,6 +571,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			switch event.Type {
 			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+				if event.Type == "response.failed" && event.Response != nil {
+					if maybeCooldownResponsesWSOverload(c, s.lockedChannelID, event.Response.GetOpenAIError(), 0, incoming.body) && s.lastResponseID == "" && state.closeCode == 0 {
+						state.closeCode, state.closeReason = websocket.CloseTryAgainLater, "upstream overloaded"
+					}
+				}
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}
@@ -628,6 +645,56 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return nil
 		}
 	}
+}
+
+// parseResponsesWSOverloadRetryAfter extracts optional Retry-After / Retry-After-Ms
+// hints from an upstream WebSocket error or response.failed JSON frame.
+func parseResponsesWSOverloadRetryAfter(raw []byte) time.Duration {
+	if len(raw) == 0 {
+		return 0
+	}
+	var envelope struct {
+		Error *struct {
+			Headers map[string]string `json:"headers"`
+		} `json:"error"`
+		Response *struct {
+			Error *struct {
+				Headers map[string]string `json:"headers"`
+			} `json:"error"`
+		} `json:"response"`
+	}
+	if err := common.Unmarshal(raw, &envelope); err != nil {
+		return 0
+	}
+	var headers map[string]string
+	switch {
+	case envelope.Error != nil && len(envelope.Error.Headers) > 0:
+		headers = envelope.Error.Headers
+	case envelope.Response != nil && envelope.Response.Error != nil && len(envelope.Response.Error.Headers) > 0:
+		headers = envelope.Response.Error.Headers
+	default:
+		return 0
+	}
+	var retryAfter, retryAfterMs string
+	for k, v := range headers {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "retry-after":
+			retryAfter = v
+		case "retry-after-ms":
+			retryAfterMs = v
+		}
+	}
+	return service.ParseRetryAfterValues(retryAfter, retryAfterMs)
+}
+
+func maybeCooldownResponsesWSOverload(c *gin.Context, channelID int, upstream *types.OpenAIError, status int, raw []byte) bool {
+	if channelID <= 0 || upstream == nil || !service.IsUpstreamOverload(*upstream, status) {
+		return false
+	}
+	cooldown := service.OverloadCooldownDuration(parseResponsesWSOverloadRetryAfter(raw))
+	service.SetChannelCooldown(channelID, cooldown)
+	logger.LogWarn(c, common.LogText("responses websocket channel #%d overloaded (code=%v, type=%s), cooling down for %s", channelID, upstream.Code, upstream.Type, cooldown))
+	return true
 }
 
 // A single generation is active, but a cancel can fail independently. Correlate

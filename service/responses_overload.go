@@ -80,6 +80,19 @@ func IsAccountCapacityUnavailable(err *types.NewAPIError) bool {
 	return strings.Contains(msg, "no eligible account") || strings.Contains(msg, "account_capacity_unavailable")
 }
 
+func OverloadCooldownDuration(retryAfter time.Duration) time.Duration {
+	if retryAfter <= 0 {
+		return DefaultOverloadCooldown
+	}
+	if retryAfter < DefaultOverloadCooldown {
+		return DefaultOverloadCooldown
+	}
+	if retryAfter > MaxCapacityCooldown {
+		return MaxCapacityCooldown
+	}
+	return retryAfter
+}
+
 func CapacityCooldownDuration(err *types.NewAPIError) time.Duration {
 	if err == nil || err.RetryAfter <= 0 {
 		return DefaultCapacityCooldown
@@ -104,7 +117,7 @@ func IsUpstreamOverload(upstream types.OpenAIError, status int) bool {
 	code, _ := upstream.Code.(string)
 	for _, kind := range []string{code, upstream.Type} {
 		switch strings.ToLower(kind) {
-		case "server_is_overloaded", "slow_down", "overloaded_error", "service_unavailable_error":
+		case "server_is_overloaded", "slow_down", "overloaded_error", "service_unavailable_error", "account_capacity_unavailable":
 			return true
 		case "quota_exhausted", "usage_limit_reached", "insufficient_quota", "context_length_exceeded", "invalid_request_error":
 			return false

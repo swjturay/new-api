@@ -1452,3 +1452,126 @@ func TestResponsesWSTurnConcurrency(t *testing.T) {
 	require.Nil(t, second(request(), "after-error", handler))
 	require.Nil(t, first(request(), "after-success", handler))
 }
+
+func TestResponsesWebSocketOverloadCoolsChannelAndReconnectFailsOver(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	user, token := setupResponsesWSRequestTest(t)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	previousBatch, previousLogs, previousCount, previousQuota := common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken, common.QuotaPerUnit
+	common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken, common.QuotaPerUnit = false, true, false, 500000
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		switch key {
+		case "billing_setting.billing_mode", "billing_setting.billing_expr", "group_ratio_setting.group_ratio":
+			saved[key] = value
+		}
+		return nil
+	}))
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken, common.QuotaPerUnit = previousBatch, previousLogs, previousCount, previousQuota
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"ws-overload":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"ws-overload":"tier(\"request\", fixed(0.002))"}`,
+		"group_ratio_setting.group_ratio": `{"default":1}`,
+	}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"quota": 100000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
+	require.NoError(t, model.DB.Model(token).Update("remain_quota", 10000).Error)
+
+	var primaryHits, backupHits atomic.Int32
+	primaryUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer ws.Close()
+		primaryHits.Add(1)
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
+		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_primary_1","status":"in_progress"}}`))
+		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","headers":{"retry-after":"357","retry-after-ms":"357000"},"message":"Our servers are currently overloaded. Please try again later."},"response_id":"resp_primary_1","sequence_number":3}`))
+		_, _, _ = ws.ReadMessage()
+	}))
+	t.Cleanup(primaryUpstream.Close)
+
+	backupUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer ws.Close()
+		backupHits.Add(1)
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
+		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_backup_1","status":"in_progress"}}`))
+		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_backup_1","status":"completed","usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}}`))
+		_, _, _ = ws.ReadMessage()
+	}))
+	t.Cleanup(backupUpstream.Close)
+
+	prioPrimary := int64(10)
+	primaryCh := &model.Channel{Name: "ws-primary", Key: "sk-primary", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-overload", BaseURL: &primaryUpstream.URL, Priority: &prioPrimary}
+	primaryCh.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+	require.NoError(t, model.DB.Create(primaryCh).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: primaryCh.Id, Model: "ws-overload", Group: "default", Enabled: true, Priority: &prioPrimary}).Error)
+
+	prioBackup := int64(9)
+	backupCh := &model.Channel{Name: "ws-backup", Key: "sk-backup", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-overload", BaseURL: &backupUpstream.URL, Priority: &prioBackup}
+	backupCh.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+	require.NoError(t, model.DB.Create(backupCh).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: backupCh.Id, Model: "ws-overload", Group: "default", Enabled: true, Priority: &prioBackup}).Error)
+
+	model.InitChannelCache()
+	t.Cleanup(func() {
+		require.NoError(t, model.LOG_DB.Where("token_id = ?", token.Id).Delete(&model.Log{}).Error)
+		require.NoError(t, model.DB.Where("channel_id IN ?", []int{primaryCh.Id, backupCh.Id}).Delete(&model.Ability{}).Error)
+		require.NoError(t, model.DB.Delete(&model.Channel{}, []int{primaryCh.Id, backupCh.Id}).Error)
+	})
+
+	engine := gin.New()
+	engine.GET("/v1/responses", middleware.TokenAuth(), func(c *gin.Context) {
+		c.Set(common.RequestIdKey, "ws-overload-test")
+		ResponsesWebSocket(c)
+	})
+	gateway := httptest.NewServer(engine)
+	t.Cleanup(gateway.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(gateway.URL, "http") + "/v1/responses"
+	hdr := http.Header{"Authorization": []string{"Bearer sk-" + token.Key}}
+
+	// 1. First connection hits higher-priority primaryCh and receives server_is_overloaded.
+	c1, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer c1.Close()
+	require.NoError(t, c1.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-overload","input":"hello"}`)))
+	evCreated := readResponsesWSTestEvent(t, c1)
+	assert.Equal(t, "response.created", evCreated["type"])
+	evErr := readResponsesWSTestEvent(t, c1)
+	assert.Equal(t, "error", evErr["type"])
+
+	// First-turn overload closes the socket so a retrying client reconnects cleanly.
+	require.NoError(t, c1.SetReadDeadline(time.Now().Add(3*time.Second)))
+	_, _, closeErr := c1.ReadMessage()
+	require.Error(t, closeErr)
+	assert.True(t, websocket.IsCloseError(closeErr, websocket.CloseTryAgainLater), "expected CloseTryAgainLater, got %v", closeErr)
+	assert.True(t, service.IsChannelCoolingDown(primaryCh.Id), "primary channel must be placed in transient cooldown")
+	assert.Equal(t, int32(1), primaryHits.Load())
+	assert.Equal(t, int32(0), backupHits.Load())
+
+	// 2. Reconnect immediately routes to lower-priority healthy backupCh and succeeds.
+	c2, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer c2.Close()
+	require.NoError(t, c2.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-overload","input":"hello retry"}`)))
+	assert.Equal(t, "response.created", readResponsesWSTestEvent(t, c2)["type"])
+	assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, c2)["type"])
+	assert.Equal(t, int32(1), primaryHits.Load())
+	assert.Equal(t, int32(1), backupHits.Load())
+}
