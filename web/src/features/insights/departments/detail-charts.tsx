@@ -64,6 +64,7 @@ function MonthSelect(props: {
   ]
   return (
     <InsightsSelect
+      hideLabel
       label={props.label}
       items={items}
       value={props.value}

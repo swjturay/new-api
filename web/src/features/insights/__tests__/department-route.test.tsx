@@ -385,9 +385,9 @@ describe('department route access', () => {
       Object.assign(new AxiosError(), { response: { status: 401 } }),
     ],
   ] as const)(
-    'masks analytics and allows retry after foreground verification hits %s',
+    'shows error state and allows retry when initial verification hits %s',
     async (_failure, error) => {
-      let failure: AxiosError | undefined
+      let failure: AxiosError | undefined = error
       const session = await setup({
         self: () => {
           if (failure) throw failure
@@ -395,18 +395,12 @@ describe('department route access', () => {
         },
       })
       expect(
-        await screen.findByRole('heading', { name: 'Members and usage' })
-      ).toBeVisible()
-      const count = session.insightsRequests().length
-      failure = error
-      fireEvent(document, new Event('visibilitychange'))
-      expect(
         await screen.findByText('Unable to verify Insights access')
       ).toBeVisible()
       expect(
         screen.queryByRole('heading', { name: 'Members and usage' })
       ).not.toBeInTheDocument()
-      expect(session.insightsRequests()).toHaveLength(count)
+      expect(session.insightsRequests()).toHaveLength(0)
       expect(useAuthStore.getState().auth.insightsDenied).toBe(false)
 
       failure = undefined
@@ -414,23 +408,16 @@ describe('department route access', () => {
       expect(
         await screen.findByRole('heading', { name: 'Members and usage' })
       ).toBeVisible()
-      expect(session.selfRequests()).toHaveLength(3)
+      expect(session.selfRequests()).toHaveLength(2)
     }
   )
 
-  it('denies access and clears cached analytics after a foreground HTTP 403', async () => {
-    let forbidden = false
+  it('denies access when initial verification hits HTTP 403', async () => {
     const session = await setup({
       self: () => {
-        if (forbidden) {
-          throw Object.assign(new AxiosError(), { response: { status: 403 } })
-        }
-        return allowed
+        throw Object.assign(new AxiosError(), { response: { status: 403 } })
       },
     })
-    await screen.findByRole('heading', { name: 'Members and usage' })
-    forbidden = true
-    fireEvent(document, new Event('visibilitychange'))
 
     expect(await screen.findByText('Access Forbidden')).toBeVisible()
     expect(useAuthStore.getState().auth.insightsDenied).toBe(true)
@@ -451,15 +438,16 @@ describe('department route access', () => {
     expect(
       screen.getByRole('link', { name: 'AI Infrastructure Insights' })
     ).toBeVisible()
-    expect(screen.getByLabelText('Start date')).toHaveValue('2026-07-01')
-    expect(screen.getByLabelText('End date')).toHaveValue('2026-10-15')
+    const dateRangeButton = screen.getByRole('button', { name: 'Date range' })
+    expect(dateRangeButton).toHaveTextContent('2026-07-01 – 2026-10-15')
     expect(session.params('overview').at(-1)).toEqual({
       from: '2026-07-01',
       to: '2026-10-15',
       granularity: 'month',
     })
 
-    await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
+    await user.click(dateRangeButton)
+    await user.click(await screen.findByRole('button', { name: 'Last 7 days' }))
     await user.click(screen.getByRole('button', { name: 'By week' }))
     await user.type(
       screen.getByRole('combobox', { name: 'Departments' }),
@@ -517,85 +505,45 @@ describe('department route access', () => {
     )
 
     const count = session.insightsRequests().length
-    fireEvent.change(screen.getByLabelText('Start date'), {
+    await user.click(screen.getByRole('button', { name: 'Date range' }))
+    fireEvent.change(await screen.findByLabelText('Start date'), {
       target: { value: '2026-10-16' },
     })
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Choose a valid date range'
     )
-    expect(
-      screen.queryByRole('heading', { name: 'Members and usage' })
-    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
     expect(session.insightsRequests()).toHaveLength(count)
   })
 
-  it('rechecks at 60 seconds independently of refresh settings and clears the Insights cache on revocation', async () => {
+  it('does not auto-refresh or recheck permission every 60 seconds', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    let self = allowed
-    const session = await setup({ self: () => self })
+    const session = await setup()
     expect(
       await screen.findByRole('heading', { name: 'Members and usage' })
     ).toBeVisible()
     await userEvent.click(
       screen.getByRole('button', { name: 'Account menu' })
     )
-    const autoRefreshItem = await screen.findByRole('menuitemcheckbox', {
-      name: 'Auto-refresh every 60 seconds',
-    })
-    await userEvent.click(autoRefreshItem)
-    expect(autoRefreshItem).not.toBeChecked()
     expect(
-      session.client.getQueriesData({ queryKey: INSIGHTS_QUERY_KEY })
-    ).not.toHaveLength(0)
-    const count = session.insightsRequests().length
-    session.client.setQueryData(['status'], 'unrelated')
-    self = blocked
-    await act(() => vi.advanceTimersByTimeAsync(60_000))
-
-    expect(await screen.findByText('Access Forbidden')).toBeVisible()
-    expect(
-      screen.queryByRole('heading', { name: 'Members and usage' })
+      screen.queryByRole('menuitemcheckbox', {
+        name: 'Auto-refresh every 60 seconds',
+      })
     ).not.toBeInTheDocument()
-    expect(session.selfRequests()).toHaveLength(2)
+    const count = session.insightsRequests().length
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+
+    expect(session.selfRequests()).toHaveLength(1)
     expect(session.insightsRequests()).toHaveLength(count)
     expect(
-      session.client.getQueriesData({ queryKey: INSIGHTS_QUERY_KEY })
-    ).toEqual([])
-    expect(session.client.getQueryData(['status'])).toBe('unrelated')
-    expect(useAuthStore.getState().auth.user?.insights_access).toBe(false)
-    expect(useAuthStore.getState().auth.insightsDenied).toBe(true)
+      screen.getByRole('heading', { name: 'Members and usage' })
+    ).toBeVisible()
   })
 
-  it('masks cached analytics during a foreground check and clears them for a disabled user with Insights access', async () => {
-    let self: AuthUser | Promise<AuthUser> = allowed
-    const session = await setup({ self: () => self })
-    expect(
-      await screen.findByRole('heading', { name: 'Members and usage' })
-    ).toBeVisible()
-    const count = session.insightsRequests().length
-    let resolveSelf: (user: AuthUser) => void = () => undefined
-    self = new Promise((resolve) => {
-      resolveSelf = resolve
+  it('denies access for a disabled user with Insights access during initial check', async () => {
+    const session = await setup({
+      self: () => ({ ...allowed, status: USER_STATUS.DISABLED }),
     })
-    session.visibility.mockReturnValue('hidden')
-    fireEvent(document, new Event('visibilitychange'))
-    expect(
-      screen.queryByRole('heading', { name: 'Members and usage' })
-    ).not.toBeInTheDocument()
-    session.visibility.mockReturnValue('visible')
-    fireEvent(document, new Event('visibilitychange'))
-
-    expect(await screen.findByText('Checking Insights access…')).toBeVisible()
-    expect(
-      screen.queryByRole('heading', { name: 'Members and usage' })
-    ).not.toBeInTheDocument()
-    expect(session.insightsRequests()).toHaveLength(count)
-    expect(
-      session.client.getQueriesData({ queryKey: INSIGHTS_QUERY_KEY })
-    ).not.toHaveLength(0)
-    await act(async () =>
-      resolveSelf({ ...allowed, status: USER_STATUS.DISABLED })
-    )
 
     expect(await screen.findByText('Access Forbidden')).toBeVisible()
     expect(useAuthStore.getState().auth.insightsDenied).toBe(true)
@@ -635,15 +583,26 @@ describe('department route access', () => {
     })
   })
 
-  it('clamps the date inputs and requests to the supported history and 1100 inclusive days', async () => {
+  it('clamps the date range requests to the supported history and 1100 inclusive days', async () => {
     const session = await setup()
-    const from = await screen.findByLabelText('Start date')
-    const to = screen.getByLabelText('End date')
-    expect(from).toHaveAttribute('min', '2020-01-01')
-    expect(to).toHaveAttribute('min', '2020-01-01')
+    const user = userEvent.setup()
+    await screen.findByRole('heading', { name: 'Members and usage' })
 
-    fireEvent.change(from, { target: { value: '2023-10-11' } })
-    expect(from).toHaveValue('2023-10-12')
+    const applyRange = async (fromVal: string, toVal: string) => {
+      await user.click(screen.getByRole('button', { name: 'Date range' }))
+      fireEvent.change(await screen.findByLabelText('Start date'), {
+        target: { value: fromVal },
+      })
+      fireEvent.change(screen.getByLabelText('End date'), {
+        target: { value: toVal },
+      })
+      await user.click(screen.getByRole('button', { name: 'Apply' }))
+    }
+
+    await applyRange('2023-10-11', '2026-10-15')
+    expect(screen.getByRole('button', { name: 'Date range' })).toHaveTextContent(
+      '2023-10-12 – 2026-10-15'
+    )
     await waitFor(() =>
       expect(session.params('overview').at(-1)).toMatchObject({
         from: '2023-10-12',
@@ -651,9 +610,7 @@ describe('department route access', () => {
       })
     )
 
-    fireEvent.change(to, { target: { value: '2023-01-04' } })
-    fireEvent.change(from, { target: { value: '2019-12-31' } })
-    expect(from).toHaveValue('2020-01-01')
+    await applyRange('2020-01-01', '2023-01-04')
     await waitFor(() =>
       expect(session.params('overview').at(-1)).toMatchObject({
         from: '2020-01-01',
@@ -661,18 +618,14 @@ describe('department route access', () => {
       })
     )
 
-    fireEvent.change(to, { target: { value: '2019-12-31' } })
-    expect(to).toHaveValue('2020-01-01')
-    await waitFor(() =>
-      expect(session.params('details').at(-1)).toMatchObject({
-        from: '2020-01-01',
-        to: '2020-01-01',
-      })
-    )
+    await user.click(screen.getByRole('button', { name: 'Date range' }))
+    fireEvent.change(await screen.findByLabelText('Start date'), {
+      target: { value: '2019-12-31' },
+    })
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
   })
 
-  it('pauses data refresh while hidden and refreshes after a successful foreground check', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  it('keeps dashboard visible across tab visibility switches without polling', async () => {
     const session = await setup()
     expect(
       await screen.findByRole('heading', { name: 'Members and usage' })
@@ -680,22 +633,13 @@ describe('department route access', () => {
     const count = session.insightsRequests().length
     session.visibility.mockReturnValue('hidden')
     fireEvent(document, new Event('visibilitychange'))
-    await act(() => vi.advanceTimersByTimeAsync(60_000))
-
-    expect(session.selfRequests()).toHaveLength(2)
-    expect(session.insightsRequests()).toHaveLength(count)
-    expect(
-      screen.queryByRole('heading', { name: 'Members and usage' })
-    ).not.toBeInTheDocument()
-
     session.visibility.mockReturnValue('visible')
     fireEvent(document, new Event('visibilitychange'))
-    await waitFor(() =>
-      expect(session.insightsRequests()).toHaveLength(count + 3)
-    )
-    expect(session.selfRequests()).toHaveLength(3)
+
+    expect(session.selfRequests()).toHaveLength(1)
+    expect(session.insightsRequests()).toHaveLength(count)
     expect(
-      await screen.findByRole('heading', { name: 'Members and usage' })
+      screen.getByRole('heading', { name: 'Members and usage' })
     ).toBeVisible()
   })
 

@@ -17,17 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useId, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { useDebounce } from '@/hooks/use-debounce'
 
 import { costDashboardQuery } from '../api'
 import { useInsights } from '../components/insights-context'
+import { InsightsMonthPicker } from '../components/insights-date-pickers'
 import { InsightsSelect } from '../components/insights-select'
 import { CostAccountDialog } from './cost-account-dialog'
 import { CostAccountTable } from './cost-account-table'
@@ -46,7 +46,6 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
   const { t } = useTranslation()
   const { bootstrap, enabled, scope } = useInsights()
   const currentMonth = bootstrap.today.slice(0, 7)
-  const monthId = useId()
   const [filters, setFilters] = useState<CostFilters>(() => ({
     month: currentMonth,
     department: '',
@@ -103,28 +102,13 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
       </header>
 
       <section className='insights-filter-toolbar flex flex-wrap items-center gap-3'>
-        <div className='flex items-center gap-2'>
-          <Label
-            className='text-muted-foreground text-xs font-semibold'
-            htmlFor={monthId}
-          >
-            {t('Cost month')}
-          </Label>
-          <Input
-            id={monthId}
-            type='month'
-            min={MIN_MONTH}
-            max={currentMonth}
-            value={filters.month}
-            onChange={(event) => {
-              const month = event.target.value
-              if (month >= MIN_MONTH && month <= currentMonth) {
-                setFilter('month', month)
-              }
-            }}
-            className='h-[34px] w-auto'
-          />
-        </div>
+        <InsightsMonthPicker
+          label={t('Cost month')}
+          value={filters.month}
+          min={MIN_MONTH}
+          max={currentMonth}
+          onChange={(month) => setFilter('month', month)}
+        />
         <InsightsSelect
           label={t('Contribution department')}
           value={filters.department}

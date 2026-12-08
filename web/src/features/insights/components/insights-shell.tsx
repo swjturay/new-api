@@ -40,7 +40,6 @@ import { SignOutDialog } from '@/components/sign-out-dialog'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -141,9 +140,8 @@ function InsightsWorkspace(props: {
   onBootstrapDenied: (denied: boolean) => void
 }) {
   const { onBootstrapDenied } = props
-  const [autoRefresh, setAutoRefresh] = useState(true)
   const [signOutOpen, setSignOutOpen] = useState(false)
-  const permission = useInsightsPermission(autoRefresh)
+  const permission = useInsightsPermission()
   const scope = useId()
   const { t, i18n } = useTranslation()
   const client = useQueryClient()
@@ -290,21 +288,19 @@ function InsightsWorkspace(props: {
                     </span>
                   </DropdownMenuLabel>
                 </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuCheckboxItem
-                  checked={autoRefresh}
-                  onCheckedChange={(checked) => setAutoRefresh(Boolean(checked))}
-                >
-                  {t('Auto-refresh every 60 seconds')}
-                </DropdownMenuCheckboxItem>
                 {verified && updatedAt && (
-                  <p className='text-muted-foreground m-0 px-2 pb-1.5 pt-1 text-xs tabular-nums'>
-                    <time
-                      dateTime={new Date(bootstrap.dataUpdatedAt).toISOString()}
-                    >
-                      {t('Last updated {{time}}', { time: updatedAt })}
-                    </time>
-                  </p>
+                  <>
+                    <DropdownMenuSeparator />
+                    <p className='text-muted-foreground m-0 px-2 py-1.5 text-xs tabular-nums'>
+                      <time
+                        dateTime={new Date(
+                          bootstrap.dataUpdatedAt
+                        ).toISOString()}
+                      >
+                        {t('Last updated {{time}}', { time: updatedAt })}
+                      </time>
+                    </p>
+                  </>
                 )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem

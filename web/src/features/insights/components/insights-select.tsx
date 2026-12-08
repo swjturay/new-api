@@ -27,31 +27,50 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
 
 export function InsightsSelect(props: {
   label: string
   value: string
   items: { value: string; label: string }[]
   onChange: (value: string) => void
+  hideLabel?: boolean
+  className?: string
 }) {
   const id = useId()
   return (
     <div className='flex min-w-0 items-center gap-2'>
-      <Label htmlFor={id} className='text-muted-foreground shrink-0 text-xs'>
-        {props.label}
-      </Label>
+      {!props.hideLabel && (
+        <Label
+          htmlFor={id}
+          className='text-muted-foreground shrink-0 text-xs font-semibold'
+        >
+          {props.label}
+        </Label>
+      )}
       <Select
         items={props.items}
         value={props.value}
         onValueChange={(next) => next !== null && props.onChange(next)}
       >
-        <SelectTrigger id={id} className='max-w-52 min-w-0 shrink'>
+        <SelectTrigger
+          id={id}
+          aria-label={props.hideLabel ? props.label : undefined}
+          className={cn(
+            'h-[34px] max-w-52 min-w-[136px] shrink rounded-lg border-[var(--ins-border)] bg-[var(--ins-surface)] text-sm font-medium shadow-[var(--ins-shadow-sm)] hover:border-[var(--ins-border-strong)]',
+            props.className
+          )}
+        >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className='min-w-[var(--anchor-width)] rounded-lg border-[var(--ins-border)] bg-[var(--ins-surface)]'>
           <SelectGroup>
             {props.items.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
+              <SelectItem
+                key={item.value}
+                value={item.value}
+                className='rounded-md text-sm'
+              >
                 {item.label}
               </SelectItem>
             ))}

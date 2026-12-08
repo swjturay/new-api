@@ -17,56 +17,40 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import { hasInsightsAccess, selectCanViewInsights } from '../access'
-import {
-  clearInsightsQueries,
-  INSIGHTS_QUERY_KEY,
-  INSIGHTS_REFRESH_MS,
-  isAccessDenied,
-} from '../api'
+import { clearInsightsQueries, isAccessDenied } from '../api'
 
-type PermissionState = 'checking' | 'verified' | 'hidden' | 'error'
+type PermissionState = 'checking' | 'verified' | 'error'
 
-export function useInsightsPermission(autoRefresh: boolean) {
+export function useInsightsPermission() {
   const client = useQueryClient()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
   const [state, setState] = useState<PermissionState>('checking')
   const [attempt, setAttempt] = useState(0)
 
-  const refreshAfterCheck = useEffectEvent((refresh: boolean) => {
-    if (refresh && autoRefresh && document.visibilityState === 'visible') {
-      void client.invalidateQueries({ queryKey: INSIGHTS_QUERY_KEY })
-    }
-  })
-
   useEffect(() => {
-    let pending: AbortController | undefined
+    const controller = new AbortController()
+    const { signal } = controller
 
-    async function check(refresh: boolean) {
-      pending?.abort()
-      const controller = new AbortController()
-      pending = controller
-      const { signal } = controller
-      setState(document.visibilityState === 'visible' ? 'checking' : 'hidden')
-      // Stop any in-flight refresh before resolving the current permission.
-      void client.cancelQueries({ queryKey: INSIGHTS_QUERY_KEY })
+    const currentSession = () => {
+      const auth = useAuthStore.getState().auth
+      return (
+        !signal.aborted &&
+        auth.user?.id === userId &&
+        auth.session?.sid === sessionId &&
+        selectCanViewInsights(useAuthStore.getState())
+      )
+    }
 
-      const currentSession = () => {
-        const auth = useAuthStore.getState().auth
-        return (
-          !signal.aborted &&
-          auth.user?.id === userId &&
-          auth.session?.sid === sessionId &&
-          selectCanViewInsights(useAuthStore.getState())
-        )
-      }
+    async function check() {
+      setState('checking')
       try {
         const response = await api.get<{
           success: boolean
@@ -104,8 +88,7 @@ export function useInsightsPermission(autoRefresh: boolean) {
           clearInsightsQueries(client)
           return
         }
-        refreshAfterCheck(refresh)
-        setState(document.visibilityState === 'visible' ? 'verified' : 'hidden')
+        setState('verified')
       } catch (error) {
         if (!currentSession()) return
         if (isAccessDenied(error)) {
@@ -117,25 +100,9 @@ export function useInsightsPermission(autoRefresh: boolean) {
       }
     }
 
-    function onVisibilityChange() {
-      if (document.visibilityState === 'visible') {
-        void check(true)
-      } else {
-        setState('hidden')
-        void client.cancelQueries({ queryKey: INSIGHTS_QUERY_KEY })
-      }
-    }
-
-    void check(false)
-    const interval = window.setInterval(
-      () => void check(true),
-      INSIGHTS_REFRESH_MS
-    )
-    document.addEventListener('visibilitychange', onVisibilityChange)
+    void check()
     return () => {
-      pending?.abort()
-      window.clearInterval(interval)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
+      controller.abort()
     }
   }, [attempt, client, sessionId, userId])
 

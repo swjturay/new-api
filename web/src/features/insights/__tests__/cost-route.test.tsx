@@ -346,9 +346,13 @@ describe('account filters and pagination', () => {
   it('honors month bounds and returns to page one after page-size and search changes', async () => {
     const session = await setup()
     await screen.findByText('Shared Pro')
-    const month = screen.getByLabelText('Cost month')
-    expect(month).toHaveAttribute('min', '2026-06')
-    expect(month).toHaveAttribute('max', '2026-10')
+    const monthTrigger = screen.getByRole('button', { name: 'Cost month' })
+    await session.user.click(monthTrigger)
+    expect(screen.getByRole('button', { name: 'May 2026' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Nov 2026' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Jun 2026' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Oct 2026' })).toBeEnabled()
+    await session.user.click(monthTrigger)
     await session.user.click(
       screen.getByRole('button', { name: 'Go to next page' })
     )
@@ -394,7 +398,10 @@ describe('account filters and pagination', () => {
         expect(session.requests().at(-1)).toMatchObject(filter)
       )
     }
-    fireEvent.change(month, { target: { value: '2026-09' } })
+    await session.user.click(monthTrigger)
+    await session.user.click(
+      await screen.findByRole('button', { name: 'Sep 2026' })
+    )
     await waitFor(() =>
       expect(session.requests().at(-1)).toMatchObject({
         month: '2026-09',

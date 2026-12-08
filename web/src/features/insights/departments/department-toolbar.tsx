@@ -20,12 +20,10 @@ import { useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MultiSelect } from '@/components/multi-select'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import dayjs from '@/lib/dayjs'
 
+import { InsightsDateRangePicker } from '../components/insights-date-pickers'
 import type {
   DepartmentFilters,
   Granularity,
@@ -52,18 +50,22 @@ export function DepartmentToolbar(props: {
     {
       label: t('Last 7 days'),
       from: dayjs(today).subtract(6, 'day').format('YYYY-MM-DD'),
+      to: today,
     },
     {
       label: t('Last 30 days'),
       from: dayjs(today).subtract(29, 'day').format('YYYY-MM-DD'),
+      to: today,
     },
     {
       label: t('This year'),
       from: dayjs(today).startOf('year').format('YYYY-MM-DD'),
+      to: today,
     },
     {
       label: t('All data since {{date}}', { date: historyStart }),
       from: historyStart,
+      to: today,
     },
   ]
   const departmentOptions = useMemo(
@@ -86,57 +88,41 @@ export function DepartmentToolbar(props: {
   )
 
   return (
-    <section className='insights-filter-toolbar space-y-3'>
-      <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
-        <div className='min-w-0 space-y-1.5'>
-          <Label
-            htmlFor={`${id}-from`}
-            className='text-muted-foreground text-xs font-semibold'
-          >
-            {t('Start date')}
-          </Label>
-          <Input
-            id={`${id}-from`}
-            type='date'
-            min={MIN_DEPARTMENT_DATE}
-            max={today}
-            value={props.filters.from}
-            aria-invalid={props.invalidDates || undefined}
-            aria-describedby={
-              props.invalidDates ? `${id}-dates-error` : undefined
+    <section className='insights-filter-toolbar'>
+      <div className='flex flex-wrap items-center gap-2.5'>
+        <InsightsDateRangePicker
+          from={props.filters.from}
+          to={props.filters.to}
+          min={MIN_DEPARTMENT_DATE}
+          max={today}
+          presets={presets}
+          onChange={(from, to) => props.onChange({ from, to })}
+        />
+
+        <ToggleGroup
+          variant='outline'
+          size='sm'
+          className='h-[34px]'
+          value={[props.filters.granularity]}
+          aria-label={t('Granularity')}
+          onValueChange={([granularity]) => {
+            if (granularity) {
+              props.onChange({ granularity: granularity as Granularity })
             }
-            onChange={(event) => props.onChange({ from: event.target.value })}
-            className='h-[34px]'
-          />
-        </div>
-        <div className='min-w-0 space-y-1.5'>
-          <Label
-            htmlFor={`${id}-to`}
-            className='text-muted-foreground text-xs font-semibold'
-          >
-            {t('End date')}
-          </Label>
-          <Input
-            id={`${id}-to`}
-            type='date'
-            min={MIN_DEPARTMENT_DATE}
-            max={today}
-            value={props.filters.to}
-            aria-invalid={props.invalidDates || undefined}
-            aria-describedby={
-              props.invalidDates ? `${id}-dates-error` : undefined
-            }
-            onChange={(event) => props.onChange({ to: event.target.value })}
-            className='h-[34px]'
-          />
-        </div>
-        <div className='min-w-0 space-y-1.5'>
-          <Label
-            htmlFor={`${id}-departments`}
-            className='text-muted-foreground text-xs font-semibold'
-          >
-            {t('Departments')}
-          </Label>
+          }}
+        >
+          <ToggleGroupItem value='day' className='h-[34px] px-3'>
+            {t('By day')}
+          </ToggleGroupItem>
+          <ToggleGroupItem value='week' className='h-[34px] px-3'>
+            {t('By week')}
+          </ToggleGroupItem>
+          <ToggleGroupItem value='month' className='h-[34px] px-3'>
+            {t('By month')}
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        <div className='min-w-[180px] flex-1 sm:max-w-[260px]'>
           <MultiSelect
             id={`${id}-departments`}
             options={departmentOptions}
@@ -148,13 +134,8 @@ export function DepartmentToolbar(props: {
             maxVisibleChips={2}
           />
         </div>
-        <div className='min-w-0 space-y-1.5'>
-          <Label
-            htmlFor={`${id}-models`}
-            className='text-muted-foreground text-xs font-semibold'
-          >
-            {t('Models')}
-          </Label>
+
+        <div className='min-w-[180px] flex-1 sm:max-w-[260px]'>
           <MultiSelect
             id={`${id}-models`}
             options={modelOptions}
@@ -167,57 +148,16 @@ export function DepartmentToolbar(props: {
           />
         </div>
       </div>
+
       {props.invalidDates && (
         <p
           id={`${id}-dates-error`}
-          className='insights-danger text-sm'
+          className='insights-danger mt-2 mb-0 text-xs'
           role='alert'
         >
           {t('Choose a valid date range ending on or before today.')}
         </p>
       )}
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div className='flex flex-wrap gap-2'>
-          {presets.map((preset) => {
-            const selected =
-              props.filters.from === preset.from && props.filters.to === today
-            return (
-              <Button
-                key={preset.label}
-                type='button'
-                variant={selected ? 'secondary' : 'outline'}
-                size='sm'
-                aria-pressed={selected}
-                className={
-                  selected
-                    ? 'border-[var(--ins-primary)] bg-[var(--ins-primary-soft)] text-[var(--ins-primary)] hover:bg-[var(--ins-primary-soft)]'
-                    : undefined
-                }
-                onClick={() =>
-                  props.onChange({ from: preset.from, to: today })
-                }
-              >
-                {preset.label}
-              </Button>
-            )
-          })}
-        </div>
-        <ToggleGroup
-          variant='outline'
-          size='sm'
-          value={[props.filters.granularity]}
-          aria-label={t('Granularity')}
-          onValueChange={([granularity]) => {
-            if (granularity) {
-              props.onChange({ granularity: granularity as Granularity })
-            }
-          }}
-        >
-          <ToggleGroupItem value='day'>{t('By day')}</ToggleGroupItem>
-          <ToggleGroupItem value='week'>{t('By week')}</ToggleGroupItem>
-          <ToggleGroupItem value='month'>{t('By month')}</ToggleGroupItem>
-        </ToggleGroup>
-      </div>
     </section>
   )
 }
