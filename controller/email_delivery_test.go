@@ -337,6 +337,8 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code)
 	require.Len(t, delivered, 1)
 	assert.Equal(t, []string{victim.Email}, delivered[0].To)
+	assert.NotContains(t, delivered[0].HTML, "<a ")
+	assert.Equal(t, 1, strings.Count(delivered[0].HTML, "https://gateway.example/user/reset?"))
 	matches := tokenRe.FindStringSubmatch(delivered[0].HTML)
 	require.Len(t, matches, 3)
 	assert.Equal(t, url.QueryEscape("victim+tag@example.com"), matches[1])
