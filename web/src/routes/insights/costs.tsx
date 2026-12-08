@@ -18,8 +18,17 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
 
-import { DepartmentInsightsPage } from '@/features/insights/departments/department-insights-page'
+import { CostInsightsPage } from '@/features/insights/costs/cost-insights-page'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
-export const Route = createFileRoute('/_authenticated/insights/departments')({
-  component: DepartmentInsightsPage,
+export const Route = createFileRoute('/insights/costs')({
+  component: CostsRoute,
 })
+
+function CostsRoute() {
+  const isAdmin = useAuthStore(
+    (state) => (state.auth.user?.role ?? 0) >= ROLE.ADMIN
+  )
+  return <CostInsightsPage canEdit={isAdmin} />
+}

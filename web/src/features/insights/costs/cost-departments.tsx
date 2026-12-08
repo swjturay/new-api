@@ -16,11 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Building2, SquareArrowOutUpRight, WalletCards } from 'lucide-react'
 import { useId, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Table,
   TableBody,
@@ -38,27 +38,31 @@ import type { CostDashboard } from './types'
 
 function CostTableCard(props: {
   title: string
+  icon: ReactNode
   columns: (string | { id: string; label: string })[]
   children?: ReactNode
 }) {
   const heading = useId()
   return (
-    <Card className='min-w-0 gap-3'>
-      <CardHeader>
-        <CardTitle>
-          <h2 id={heading}>{props.title}</h2>
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
+    <section className='insights-panel min-w-0 overflow-hidden'>
+      <div className='flex items-center gap-3'>
+        <span className='insights-section-icon insights-section-icon--secondary'>
+          {props.icon}
+        </span>
+        <h2 id={heading} className='m-0 text-base font-semibold'>
+          {props.title}
+        </h2>
+      </div>
+      <div className='mt-4 overflow-auto'>
         {props.children ? (
-          <Table aria-labelledby={heading}>
+          <Table aria-labelledby={heading} className='insights-cost-table'>
             <TableHeader>
               <TableRow>
                 {props.columns.map((column, index) => (
                   <TableHead
                     key={typeof column === 'string' ? column : column.id}
                     scope='col'
-                    className={index === 0 ? undefined : 'text-end'}
+                    className={index === 0 ? 'text-start' : 'text-end'}
                   >
                     {typeof column === 'string' ? column : column.label}
                   </TableHead>
@@ -70,8 +74,8 @@ function CostTableCard(props: {
         ) : (
           <EmptyState />
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }
 
@@ -81,50 +85,54 @@ export function CostDepartments(props: { data: CostDashboard }) {
   const money = usdFormatter(locale)
   return (
     <>
-      <div className='grid gap-4 2xl:grid-cols-3'>
-        <div className='min-w-0 2xl:col-span-2'>
+      <div className='grid items-stretch gap-[18px] xl:grid-cols-12'>
+        <div className='min-w-0 xl:col-span-8'>
           <CostTableCard
+            icon={<WalletCards aria-hidden='true' />}
             title={t('Contribution departments')}
             columns={[
               t('Department'),
               t('Contributors'),
-              t('Accounts'),
-              t('Requests'),
-              t('Tokens'),
+              t('Contributing accounts'),
+              t('Request count'),
+              t('Total Tokens'),
               t('Estimated price'),
-              t('Actual cost'),
+              t('Recorded actual cost'),
               t('Cost savings'),
-              t('Completeness'),
+              t('Cost entry completeness'),
             ]}
           >
             {props.data.contribution_departments.length > 0 &&
               props.data.contribution_departments.map((row) => (
                 <TableRow key={row.id}>
-                  <TableHead scope='row'>{row.name}</TableHead>
-                  <TableCell className='text-end'>
+                  <TableCell className='font-semibold'>{row.name}</TableCell>
+                  <TableCell className='text-end tabular-nums'>
                     {formatNumber(row.contributor_count, locale)}
                   </TableCell>
-                  <TableCell className='text-end'>
+                  <TableCell className='text-end tabular-nums'>
                     {formatNumber(row.account_count, locale)}
                   </TableCell>
-                  <TableCell className='text-end'>
+                  <TableCell className='text-end tabular-nums'>
                     {formatNumber(row.request_count, locale)}
                   </TableCell>
-                  <TableCell className='text-end'>
+                  <TableCell className='text-end tabular-nums'>
                     {formatNumber(row.tokens, locale)}
                   </TableCell>
-                  <TableCell className='text-end'>
+                  <TableCell className='text-end tabular-nums'>
                     {money(row.platform_cost)}
                   </TableCell>
-                  <TableCell className='text-end'>
+                  <TableCell className='text-end tabular-nums'>
                     {money(row.actual_cost)}
                   </TableCell>
                   <TableCell
-                    className={cn('text-end', savingsColor(row.savings))}
+                    className={cn(
+                      'text-end font-medium tabular-nums',
+                      savingsColor(row.savings)
+                    )}
                   >
                     {money(row.savings)}
                   </TableCell>
-                  <TableCell className='text-end'>
+                  <TableCell className='text-end tabular-nums'>
                     {completionCount(
                       row.completed_accounts,
                       row.total_accounts,
@@ -135,31 +143,34 @@ export function CostDepartments(props: { data: CostDashboard }) {
               ))}
           </CostTableCard>
         </div>
-        <CostTableCard
-          title={t('Usage departments')}
-          columns={[
-            t('Department'),
-            t('Requests'),
-            t('Tokens'),
-            t('Estimated price'),
-          ]}
-        >
-          {props.data.usage_departments.length > 0 &&
-            props.data.usage_departments.map((row) => (
-              <TableRow key={row.id}>
-                <TableHead scope='row'>{row.name}</TableHead>
-                <TableCell className='text-end'>
-                  {formatNumber(row.request_count, locale)}
-                </TableCell>
-                <TableCell className='text-end'>
-                  {formatNumber(row.tokens, locale)}
-                </TableCell>
-                <TableCell className='text-end'>
-                  {money(row.platform_cost)}
-                </TableCell>
-              </TableRow>
-            ))}
-        </CostTableCard>
+        <div className='min-w-0 xl:col-span-4'>
+          <CostTableCard
+            icon={<Building2 aria-hidden='true' />}
+            title={t('Usage departments')}
+            columns={[
+              t('Department'),
+              t('Request count'),
+              t('Total Tokens'),
+              t('Estimated price'),
+            ]}
+          >
+            {props.data.usage_departments.length > 0 &&
+              props.data.usage_departments.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell className='font-semibold'>{row.name}</TableCell>
+                  <TableCell className='text-end tabular-nums'>
+                    {formatNumber(row.request_count, locale)}
+                  </TableCell>
+                  <TableCell className='text-end tabular-nums'>
+                    {formatNumber(row.tokens, locale)}
+                  </TableCell>
+                  <TableCell className='text-end tabular-nums'>
+                    {money(row.platform_cost)}
+                  </TableCell>
+                </TableRow>
+              ))}
+          </CostTableCard>
+        </div>
       </div>
       <CostFlowMatrix flows={props.data.flows} />
     </>
@@ -196,6 +207,7 @@ function CostFlowMatrix(props: { flows: CostDashboard['flows'] }) {
 
   return (
     <CostTableCard
+      icon={<SquareArrowOutUpRight aria-hidden='true' />}
       title={t('Department cost flow')}
       columns={[
         t('Contribution department → Usage department'),
@@ -205,19 +217,23 @@ function CostFlowMatrix(props: { flows: CostDashboard['flows'] }) {
       {matrix.sources.size > 0 &&
         Array.from(matrix.sources, ([id, source]) => (
           <TableRow key={id}>
-            <TableHead scope='row'>{source}</TableHead>
+            <TableHead scope='row' className='font-semibold'>
+              {source}
+            </TableHead>
             {matrix.destinations.map(([destination]) => {
               const value = matrix.costs.get(id)?.get(destination)
               const intensity =
-                value && matrix.maximum ? (value / matrix.maximum) * 24 : 0
+                value && matrix.maximum
+                  ? Math.round((value / matrix.maximum) * 34)
+                  : 0
               return (
                 <TableCell
                   key={destination}
-                  className='text-end'
+                  className='text-end tabular-nums'
                   style={
                     intensity > 0
                       ? {
-                          backgroundColor: `color-mix(in oklab, var(--chart-1) ${intensity}%, transparent)`,
+                          backgroundColor: `color-mix(in srgb, var(--ins-secondary) ${intensity}%, var(--ins-surface-subtle))`,
                         }
                       : undefined
                   }

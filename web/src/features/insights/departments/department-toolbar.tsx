@@ -1,12 +1,3 @@
-import { useId, useMemo } from 'react'
-import { useTranslation } from 'react-i18next'
-
-import { MultiSelect } from '@/components/multi-select'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -25,6 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useId, useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { MultiSelect } from '@/components/multi-select'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import dayjs from '@/lib/dayjs'
 
 import type {
@@ -87,113 +86,138 @@ export function DepartmentToolbar(props: {
   )
 
   return (
-    <Card>
-      <CardContent className='space-y-4'>
-        <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
-          <div className='min-w-0 space-y-2'>
-            <Label htmlFor={`${id}-from`}>{t('Start date')}</Label>
-            <Input
-              id={`${id}-from`}
-              type='date'
-              min={MIN_DEPARTMENT_DATE}
-              max={today}
-              value={props.filters.from}
-              aria-invalid={props.invalidDates || undefined}
-              aria-describedby={
-                props.invalidDates ? `${id}-dates-error` : undefined
-              }
-              onChange={(event) => props.onChange({ from: event.target.value })}
-            />
-          </div>
-          <div className='min-w-0 space-y-2'>
-            <Label htmlFor={`${id}-to`}>{t('End date')}</Label>
-            <Input
-              id={`${id}-to`}
-              type='date'
-              min={MIN_DEPARTMENT_DATE}
-              max={today}
-              value={props.filters.to}
-              aria-invalid={props.invalidDates || undefined}
-              aria-describedby={
-                props.invalidDates ? `${id}-dates-error` : undefined
-              }
-              onChange={(event) => props.onChange({ to: event.target.value })}
-            />
-          </div>
-          <div className='min-w-0 space-y-2'>
-            <Label htmlFor={`${id}-departments`}>{t('Departments')}</Label>
-            <MultiSelect
-              id={`${id}-departments`}
-              options={departmentOptions}
-              selected={props.filters.departments}
-              onChange={(departments) => props.onChange({ departments })}
-              placeholder={t('All departments')}
-              inputLabel={t('Departments')}
-              searchLabels
-              maxVisibleChips={2}
-            />
-          </div>
-          <div className='min-w-0 space-y-2'>
-            <Label htmlFor={`${id}-models`}>{t('Models')}</Label>
-            <MultiSelect
-              id={`${id}-models`}
-              options={modelOptions}
-              selected={props.filters.models}
-              onChange={(models) => props.onChange({ models })}
-              placeholder={t('All models')}
-              inputLabel={t('Models')}
-              searchLabels
-              maxVisibleChips={2}
-            />
-          </div>
-        </div>
-        {props.invalidDates && (
-          <p
-            id={`${id}-dates-error`}
-            className='text-destructive text-sm'
-            role='alert'
+    <section className='insights-filter-toolbar space-y-3'>
+      <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+        <div className='min-w-0 space-y-1.5'>
+          <Label
+            htmlFor={`${id}-from`}
+            className='text-muted-foreground text-xs font-semibold'
           >
-            {t('Choose a valid date range ending on or before today.')}
-          </p>
-        )}
-        <div className='flex flex-wrap items-center justify-between gap-3'>
-          <div className='flex flex-wrap gap-2'>
-            {presets.map((preset) => {
-              const selected =
-                props.filters.from === preset.from && props.filters.to === today
-              return (
-                <Button
-                  key={preset.label}
-                  type='button'
-                  variant={selected ? 'secondary' : 'outline'}
-                  size='sm'
-                  aria-pressed={selected}
-                  onClick={() =>
-                    props.onChange({ from: preset.from, to: today })
-                  }
-                >
-                  {preset.label}
-                </Button>
-              )
-            })}
-          </div>
-          <ToggleGroup
-            variant='outline'
-            size='sm'
-            value={[props.filters.granularity]}
-            aria-label={t('Granularity')}
-            onValueChange={([granularity]) => {
-              if (granularity) {
-                props.onChange({ granularity: granularity as Granularity })
-              }
-            }}
-          >
-            <ToggleGroupItem value='day'>{t('By day')}</ToggleGroupItem>
-            <ToggleGroupItem value='week'>{t('By week')}</ToggleGroupItem>
-            <ToggleGroupItem value='month'>{t('By month')}</ToggleGroupItem>
-          </ToggleGroup>
+            {t('Start date')}
+          </Label>
+          <Input
+            id={`${id}-from`}
+            type='date'
+            min={MIN_DEPARTMENT_DATE}
+            max={today}
+            value={props.filters.from}
+            aria-invalid={props.invalidDates || undefined}
+            aria-describedby={
+              props.invalidDates ? `${id}-dates-error` : undefined
+            }
+            onChange={(event) => props.onChange({ from: event.target.value })}
+            className='h-[34px]'
+          />
         </div>
-      </CardContent>
-    </Card>
+        <div className='min-w-0 space-y-1.5'>
+          <Label
+            htmlFor={`${id}-to`}
+            className='text-muted-foreground text-xs font-semibold'
+          >
+            {t('End date')}
+          </Label>
+          <Input
+            id={`${id}-to`}
+            type='date'
+            min={MIN_DEPARTMENT_DATE}
+            max={today}
+            value={props.filters.to}
+            aria-invalid={props.invalidDates || undefined}
+            aria-describedby={
+              props.invalidDates ? `${id}-dates-error` : undefined
+            }
+            onChange={(event) => props.onChange({ to: event.target.value })}
+            className='h-[34px]'
+          />
+        </div>
+        <div className='min-w-0 space-y-1.5'>
+          <Label
+            htmlFor={`${id}-departments`}
+            className='text-muted-foreground text-xs font-semibold'
+          >
+            {t('Departments')}
+          </Label>
+          <MultiSelect
+            id={`${id}-departments`}
+            options={departmentOptions}
+            selected={props.filters.departments}
+            onChange={(departments) => props.onChange({ departments })}
+            placeholder={t('All departments')}
+            inputLabel={t('Departments')}
+            searchLabels
+            maxVisibleChips={2}
+          />
+        </div>
+        <div className='min-w-0 space-y-1.5'>
+          <Label
+            htmlFor={`${id}-models`}
+            className='text-muted-foreground text-xs font-semibold'
+          >
+            {t('Models')}
+          </Label>
+          <MultiSelect
+            id={`${id}-models`}
+            options={modelOptions}
+            selected={props.filters.models}
+            onChange={(models) => props.onChange({ models })}
+            placeholder={t('All models')}
+            inputLabel={t('Models')}
+            searchLabels
+            maxVisibleChips={2}
+          />
+        </div>
+      </div>
+      {props.invalidDates && (
+        <p
+          id={`${id}-dates-error`}
+          className='insights-danger text-sm'
+          role='alert'
+        >
+          {t('Choose a valid date range ending on or before today.')}
+        </p>
+      )}
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <div className='flex flex-wrap gap-2'>
+          {presets.map((preset) => {
+            const selected =
+              props.filters.from === preset.from && props.filters.to === today
+            return (
+              <Button
+                key={preset.label}
+                type='button'
+                variant={selected ? 'secondary' : 'outline'}
+                size='sm'
+                aria-pressed={selected}
+                className={
+                  selected
+                    ? 'border-[var(--ins-primary)] bg-[var(--ins-primary-soft)] text-[var(--ins-primary)] hover:bg-[var(--ins-primary-soft)]'
+                    : undefined
+                }
+                onClick={() =>
+                  props.onChange({ from: preset.from, to: today })
+                }
+              >
+                {preset.label}
+              </Button>
+            )
+          })}
+        </div>
+        <ToggleGroup
+          variant='outline'
+          size='sm'
+          value={[props.filters.granularity]}
+          aria-label={t('Granularity')}
+          onValueChange={([granularity]) => {
+            if (granularity) {
+              props.onChange({ granularity: granularity as Granularity })
+            }
+          }}
+        >
+          <ToggleGroupItem value='day'>{t('By day')}</ToggleGroupItem>
+          <ToggleGroupItem value='week'>{t('By week')}</ToggleGroupItem>
+          <ToggleGroupItem value='month'>{t('By month')}</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+    </section>
   )
 }

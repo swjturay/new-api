@@ -16,18 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, Outlet } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { InsightsShell } from '@/features/insights/components/insights-shell'
-
-export const Route = createFileRoute('/_authenticated/insights')({
-  component: InsightsLayout,
+export const Route = createFileRoute('/insights/')({
+  beforeLoad: () => {
+    throw redirect({ to: '/insights/departments', replace: true })
+  },
 })
-
-function InsightsLayout() {
-  return (
-    <InsightsShell>
-      <Outlet />
-    </InsightsShell>
-  )
-}

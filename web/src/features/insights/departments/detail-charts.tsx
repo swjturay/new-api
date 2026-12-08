@@ -98,6 +98,7 @@ export function HeavyUsersChart(props: { details: DepartmentDetails }) {
   return (
     <InsightsChartCard
       compact
+      className='xl:min-h-[340px]'
       title={t('Top 10 users by tokens')}
       help={
         <InsightsHelpTip label={t('About heavy users')}>
@@ -131,18 +132,18 @@ export function HeavyUsersChart(props: { details: DepartmentDetails }) {
                     className='focus-visible:ring-ring grid w-full grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 rounded-md focus-visible:ring-2'
                     aria-label={`${user.name} · ${department} · ${t('Total Tokens')}: ${formatMetric(user.tokens, locale, { precise: true })}`}
                   >
-                    <span className='truncate text-right font-medium'>
+                    <span className='truncate text-right text-sm font-medium'>
                       {user.name}
                     </span>
-                    <span className='bg-muted/60 relative h-6 overflow-hidden rounded-md'>
+                    <span className='relative h-5 overflow-hidden rounded-md bg-[var(--ins-surface-muted)]'>
                       <span
-                        className='bg-primary/30 absolute inset-y-0 left-0 rounded-md'
+                        className='absolute inset-y-0 left-0 rounded-md bg-[color-mix(in_srgb,var(--ins-primary)_26%,transparent)]'
                         style={{
                           width: `${Math.max(2, (user.tokens / maximum) * 100)}%`,
                         }}
                         aria-hidden='true'
                       />
-                      <span className='relative flex h-full items-center justify-end pr-2 tabular-nums'>
+                      <span className='relative flex h-full items-center justify-end pr-2 text-sm tabular-nums'>
                         {formatCompactNumber(user.tokens, locale)}
                       </span>
                     </span>
@@ -265,6 +266,7 @@ export function MonthlyActualCostChart(props: {
       total,
       spec: trendSpec(points, 'bar', locale, {
         label: t('Actual cost'),
+        color: ['#d69b36'],
         formatBucket: (bucket) => formatMonthLabel(bucket, locale),
         formatValue: (value) => formatCostAmount(value, currency, locale),
         formatLabel: (value) => formatCostAmount(value, currency, locale, true),
@@ -279,6 +281,8 @@ export function MonthlyActualCostChart(props: {
   return (
     <InsightsChartCard
       compact
+      className='xl:min-h-[340px]'
+      chartHeightClassName='h-[260px]'
       title={t('Monthly actual cost')}
       description={t(
         'Covers managed platform accounts only. Costs are estimated from AI subscription prices.'

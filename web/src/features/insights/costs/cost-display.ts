@@ -31,8 +31,8 @@ export function usdFormatter(locale: string | undefined) {
 }
 
 export function savingsColor(value: number | string | null) {
-  if (Number(value) < 0) return 'text-red-700 dark:text-red-400'
-  if (Number(value) > 0) return 'text-emerald-700 dark:text-emerald-400'
+  if (Number(value) < 0) return 'insights-danger'
+  if (Number(value) > 0) return 'insights-positive'
 }
 
 export function completionCount(

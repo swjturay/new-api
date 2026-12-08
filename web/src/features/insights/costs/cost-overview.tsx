@@ -17,14 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ICommonChartSpec } from '@visactor/vchart'
+import { CircleDollarSign } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { INSIGHTS_COST_TREND_COLORS } from '../components/insights-chart-theme'
 import { InsightsChartCard } from '../components/insights-chart-card'
 import { formatMetric } from '../departments/analytics'
 import { completionCount, savingsColor, usdFormatter } from './cost-display'
@@ -50,6 +51,7 @@ export function CostOverview(props: { summary: CostDashboard['summary'] }) {
       label: t('Cost savings'),
       value: money(summary.savings),
       color: savingsColor(summary.savings),
+      emphasis: true,
     },
     {
       label: t('Cost entry completeness'),
@@ -71,31 +73,31 @@ export function CostOverview(props: { summary: CostDashboard['summary'] }) {
   return (
     <section
       aria-label={t('Monthly cost overview')}
-      className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6'
+      className='insights-metric-strip insights-cost-strip grid gap-px bg-[var(--ins-border)] md:grid-cols-3 xl:grid-cols-6'
     >
       {metrics.map((metric) => (
-        <Card key={metric.label} className='min-w-0 gap-2'>
-          <CardHeader>
-            <CardTitle className='text-muted-foreground text-sm'>
-              {metric.label}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p
-              className={cn(
-                'text-xl font-semibold tabular-nums break-words',
-                metric.color
-              )}
-            >
-              {metric.value}
-            </p>
-            {metric.detail && (
-              <p className='text-muted-foreground mt-1 text-xs tabular-nums'>
-                {metric.detail}
-              </p>
+        <div
+          key={metric.label}
+          className={cn(
+            'insights-metric-card min-w-0',
+            metric.emphasis && 'insights-cost-emphasis'
+          )}
+        >
+          <div className='insights-metric-card__label'>{metric.label}</div>
+          <p
+            className={cn(
+              'insights-metric-card__value m-0 break-words',
+              metric.color
             )}
-          </CardContent>
-        </Card>
+          >
+            {metric.value}
+          </p>
+          {metric.detail && (
+            <p className='insights-metric-card__detail m-0 tabular-nums'>
+              {metric.detail}
+            </p>
+          )}
+        </div>
       ))}
     </section>
   )
@@ -127,24 +129,44 @@ export function CostTrend(props: { trend: CostDashboard['trend'] }) {
     ] as const
     return {
       type: 'common',
+      color: [...INSIGHTS_COST_TREND_COLORS],
       data: [{ id: 'costs', values }],
+      padding: { top: 24, right: 20, bottom: 8, left: 6 },
       series: series.map((entry) => ({
         ...entry,
         dataId: 'costs',
         xField: 'month',
         yField: entry.id,
         ...(entry.type === 'bar'
-          ? { barMaxWidth: 36 }
-          : { invalidType: 'break' as const }),
+          ? { barMaxWidth: 28, bar: { style: { cornerRadius: [4, 4, 1, 1] } } }
+          : {
+              invalidType: 'break' as const,
+              line: { style: { curveType: 'monotone', lineWidth: 2.2 } },
+              point: { visible: values.length <= 8, style: { size: 6 } },
+            }),
       })),
-      legends: { visible: true, orient: 'bottom' },
+      legends: {
+        visible: true,
+        orient: 'bottom',
+        item: { label: { style: { fontSize: 14 } } },
+      },
       axes: [
-        { orient: 'bottom', type: 'band', label: { autoHide: true } },
+        {
+          orient: 'bottom',
+          type: 'band',
+          tick: { visible: false },
+          label: { autoHide: true, space: 10, style: { fontSize: 14 } },
+        },
         {
           orient: 'left',
           type: 'linear',
+          domainLine: { visible: false },
+          tick: { visible: false },
           label: {
-            formatMethod: (value) => formatCompactNumber(Number(value), locale),
+            space: 10,
+            style: { fontSize: 14 },
+            formatMethod: (value) =>
+              `$${formatCompactNumber(Number(value), locale)}`,
           },
         },
       ],
@@ -169,5 +191,12 @@ export function CostTrend(props: { trend: CostDashboard['trend'] }) {
       },
     }
   }, [locale, props.trend, t])
-  return <InsightsChartCard title={t('12-month cost trend')} spec={spec} />
+  return (
+    <InsightsChartCard
+      icon={<CircleDollarSign aria-hidden='true' />}
+      iconTone='secondary'
+      title={t('12-month cost trend')}
+      spec={spec}
+    />
+  )
 }

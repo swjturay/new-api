@@ -537,9 +537,13 @@ describe('department route access', () => {
       await screen.findByRole('heading', { name: 'Members and usage' })
     ).toBeVisible()
     await userEvent.click(
-      screen.getByRole('switch', { name: 'Auto-refresh every 60 seconds' })
+      screen.getByRole('button', { name: 'Account menu' })
     )
-    expect(screen.getByRole('switch')).not.toBeChecked()
+    const autoRefreshItem = await screen.findByRole('menuitemcheckbox', {
+      name: 'Auto-refresh every 60 seconds',
+    })
+    await userEvent.click(autoRefreshItem)
+    expect(autoRefreshItem).not.toBeChecked()
     expect(
       session.client.getQueriesData({ queryKey: INSIGHTS_QUERY_KEY })
     ).not.toHaveLength(0)
@@ -772,7 +776,7 @@ it('orders the five dashboard rows and hides normal archive coverage and Pareto'
   ).not.toBeInTheDocument()
 })
 
-it('warns when coverage is incomplete even with an archive', async () => {
+it('does not show an incomplete coverage banner even when coverage is partial', async () => {
   await setup({
     overview: {
       coverage: {
@@ -782,9 +786,11 @@ it('warns when coverage is incomplete even with an archive', async () => {
       },
     },
   })
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('Incomplete data coverage')
-  expect(alert).toHaveTextContent('July data is incomplete.')
+  expect(
+    await screen.findByRole('heading', { name: 'Members and usage' })
+  ).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.queryByText('Incomplete data coverage')).not.toBeInTheDocument()
 })
 
 it('updates monthly growth and department ring labels when the interface language changes', async () => {

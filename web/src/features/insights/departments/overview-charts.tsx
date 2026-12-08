@@ -70,7 +70,7 @@ export function AudienceCharts(props: { overview: DepartmentOverview }) {
   }, [props.overview.member_distribution, locale, t])
 
   return (
-    <div className='grid items-stretch gap-5 xl:grid-cols-2'>
+    <div className='grid items-stretch gap-[18px] xl:grid-cols-2'>
       <InsightsChartCard
         compact
         title={t('User count')}

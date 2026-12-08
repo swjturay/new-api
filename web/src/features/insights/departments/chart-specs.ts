@@ -36,6 +36,7 @@ export function trendSpec(
   locale: string | undefined,
   options: {
     grouped?: boolean
+    color?: string[]
     formatValue?: (value: number) => string
     formatLabel?: (value: number) => string
     formatAxis?: (value: number) => string
@@ -66,10 +67,16 @@ export function trendSpec(
     data: [{ id: 'trend', values: points }],
     xField: 'bucket',
     yField: 'value',
-    padding: { top: 20, right: 16, bottom: 4, left: 4 },
+    padding: { top: 26, right: 18, bottom: 6, left: 6 },
+    ...(options.color ? { color: options.color } : {}),
     ...(options.grouped && {
       seriesField: 'name',
-      legends: { visible: true, orient: 'bottom' as const, maxRow: 2 },
+      legends: {
+        visible: true,
+        orient: 'bottom' as const,
+        maxRow: 2,
+        item: { label: { style: { fontSize: 14 } } },
+      },
     }),
     tooltip: {
       mark: { title, content },
@@ -80,8 +87,11 @@ export function trendSpec(
     {
       orient: 'bottom',
       type: 'band',
+      tick: { visible: false },
       label: {
         autoHide: true,
+        space: 10,
+        style: { fontSize: 14 },
         formatMethod: options.formatBucket
           ? (value) => options.formatBucket?.(String(value)) ?? ''
           : undefined,
@@ -92,7 +102,11 @@ export function trendSpec(
       type: 'linear',
       min: 0,
       expand: { max: 0.15 },
+      domainLine: { visible: false },
+      tick: { visible: false },
       label: {
+        space: 10,
+        style: { fontSize: 14 },
         formatMethod: (value) => (options.formatAxis ?? compact)(Number(value)),
       },
     },
@@ -100,12 +114,12 @@ export function trendSpec(
   const label = {
     visible: !options.grouped,
     position: 'top' as const,
-    offset: 5,
-    style: { fontSize: 12 },
+    offset: 6,
+    style: { fontSize: 14 },
     formatMethod: (_text: string | string[], datum?: Record<string, unknown>) =>
       compact(Number(datum?.value)),
   }
-  const point = { visible: true, style: { size: 6 } }
+  const point = { visible: true, style: { size: 7 } }
   if (mode === 'area') {
     return {
       ...common,
@@ -117,14 +131,23 @@ export function trendSpec(
       area: { style: { fillOpacity: 0.12 } },
     }
   }
-  if (mode === 'line') return { ...common, axes, type: 'line', point, label }
+  if (mode === 'line') {
+    return {
+      ...common,
+      axes,
+      type: 'line',
+      point,
+      line: { style: { curveType: 'monotone', lineWidth: 2.5 } },
+      label,
+    }
+  }
   return {
     ...common,
     axes,
     type: 'bar',
     stack: options.grouped,
     barMaxWidth: 44,
-    bar: { style: { cornerRadius: [4, 4, 0, 0] } },
+    bar: { style: { cornerRadius: [5, 5, 1, 1] } },
     label,
   }
 }
@@ -149,6 +172,11 @@ export function pieSpec(
     seriesField: 'name',
     innerRadius: 0.45,
     outerRadius: 0.72,
+    pie: {
+      style: {
+        cornerRadius: 4,
+      },
+    },
     legends: {
       visible: true,
       orient: 'bottom',
@@ -157,6 +185,7 @@ export function pieSpec(
       pager: { type: 'scrollbar', x: 0, y: 0, width: 0, height: 6 },
       item: {
         label: {
+          style: { fontSize: 14 },
           formatMethod: (name) => {
             const value = sliceLabels.get(String(name))
             return value === undefined ? String(name) : `${name} · ${value}`
@@ -168,7 +197,7 @@ export function pieSpec(
       visible: true,
       position: 'outside',
       line: { visible: true },
-      style: { fontSize: 12, lineHeight: 16 },
+      style: { fontSize: 14, lineHeight: 18 },
       formatMethod: (_text, datum) =>
         datum
           ? [String(datum.name), formatLabel(Number(datum.value), total)]

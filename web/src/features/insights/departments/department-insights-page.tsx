@@ -17,13 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 
 import { departmentQueries } from '../api'
 import { useInsights } from '../components/insights-context'
@@ -79,10 +77,9 @@ export function DepartmentInsightsPage() {
     ...queries.details,
     enabled: enabled && !invalidDates,
   })
-  const coverage = overview.data?.coverage
 
   return (
-    <div className='space-y-5'>
+    <div className='insights-page-stack'>
       <DepartmentToolbar
         bootstrap={bootstrap}
         filters={filters}
@@ -93,49 +90,36 @@ export function DepartmentInsightsPage() {
       />
       {!invalidDates && (
         <>
-          {coverage && coverage.status !== 'complete' && (
-            <Alert className='border-amber-500/30 bg-amber-500/5'>
-              <TriangleAlert
-                className='text-amber-600 dark:text-amber-400'
-                aria-hidden='true'
-              />
-              <AlertTitle>{t('Incomplete data coverage')}</AlertTitle>
-              <AlertDescription className='text-xs'>
-                {coverage.detail && <div>{coverage.detail}</div>}
-                {t('Coverage period: {{start}} to {{end}}', {
-                  start: coverage.start_date || bootstrap.coverage.start_date,
-                  end: coverage.end_date || bootstrap.coverage.end_date,
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-
           {overview.isError && (
-            <ErrorState
-              title={t('Unable to load department overview')}
-              onRetry={() => void overview.refetch()}
-            />
+            <div className='insights-panel'>
+              <ErrorState
+                title={t('Unable to load department overview')}
+                onRetry={() => void overview.refetch()}
+              />
+            </div>
           )}
           {overview.isPending && (
-            <div role='status'>
+            <div role='status' className='insights-panel'>
               <LoadingState />
             </div>
           )}
           {overview.data && <AudienceCharts overview={overview.data} />}
 
           {details.isError && (
-            <ErrorState
-              title={t('Unable to load department details')}
-              onRetry={() => void details.refetch()}
-            />
+            <div className='insights-panel'>
+              <ErrorState
+                title={t('Unable to load department details')}
+                onRetry={() => void details.refetch()}
+              />
+            </div>
           )}
           {details.isPending && (
-            <div role='status'>
+            <div role='status' className='insights-panel'>
               <LoadingState />
             </div>
           )}
           {(overview.data || details.data) && (
-            <div className='grid items-stretch gap-5 xl:grid-cols-2'>
+            <div className='grid items-stretch gap-[18px] xl:grid-cols-2'>
               {overview.data && (
                 <DepartmentTokenTrend
                   overview={overview.data}
@@ -151,7 +135,7 @@ export function DepartmentInsightsPage() {
             </div>
           )}
           {details.data && (
-            <div className='grid items-stretch gap-5 xl:grid-cols-2'>
+            <div className='grid items-stretch gap-[18px] xl:grid-cols-2'>
               <HeavyUsersChart details={details.data} />
               <ModelFamilyChart series={details.data.model_series} />
             </div>

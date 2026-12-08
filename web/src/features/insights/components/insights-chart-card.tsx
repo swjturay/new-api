@@ -1,4 +1,3 @@
-import type { ISpec } from '@visactor/vchart'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,17 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ISpec } from '@visactor/vchart'
 import { lazy, Suspense, useId, type ReactNode } from 'react'
 
 import { EmptyState } from '@/components/empty-state'
 import { LoadingState } from '@/components/loading-state'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 
 const InsightsChart = lazy(() => import('./insights-chart'))
@@ -35,45 +28,73 @@ const InsightsChart = lazy(() => import('./insights-chart'))
 export function InsightsChartCard(props: {
   title: string
   help?: ReactNode
+  icon?: ReactNode
+  iconTone?: 'primary' | 'secondary'
   description?: string
   action?: ReactNode
   spec?: ISpec
   children?: ReactNode
   compact?: boolean
+  chartHeightClassName?: string
+  className?: string
 }) {
   const id = useId()
+  const heightClass =
+    props.chartHeightClassName ?? (props.compact ? 'h-[280px]' : 'h-[320px]')
 
   return (
-    <Card className='min-w-0'>
-      <CardHeader className='flex flex-wrap items-start justify-between gap-x-3 gap-y-1'>
-        <CardTitle
-          className={
-            props.compact
-              ? 'flex min-h-8 items-center gap-1.5 font-semibold'
-              : undefined
-          }
-        >
-          <h2 id={id}>{props.title}</h2>
-          {props.help}
-        </CardTitle>
+    <section
+      data-slot='card'
+      className={cn(
+        'insights-panel flex min-w-0 flex-col',
+        props.className
+      )}
+    >
+      <div className='flex flex-wrap items-start justify-between gap-x-3 gap-y-2'>
+        <div className='flex min-w-0 items-start gap-3'>
+          {props.icon && (
+            <span
+              className={cn(
+                'insights-section-icon',
+                props.iconTone === 'primary'
+                  ? 'insights-section-icon--primary'
+                  : 'insights-section-icon--secondary'
+              )}
+            >
+              {props.icon}
+            </span>
+          )}
+          <div className='min-w-0'>
+            <div className='flex min-h-7 items-center gap-1.5'>
+              <h2
+                id={id}
+                className='m-0 text-base font-semibold tracking-normal'
+              >
+                {props.title}
+              </h2>
+              {props.help}
+            </div>
+            {props.description && (
+              <p className='text-muted-foreground m-0 mt-0.5 text-xs leading-5'>
+                {props.description}
+              </p>
+            )}
+          </div>
+        </div>
         {props.action}
-        {props.description && (
-          <CardDescription
-            className={cn('basis-full', props.compact && 'text-xs leading-5')}
-          >
-            {props.description}
-          </CardDescription>
+      </div>
+      <div
+        className={cn(
+          'mt-3 min-w-0',
+          props.compact && !props.children && 'mt-auto pt-2'
         )}
-      </CardHeader>
-      <CardContent
-        className={props.compact && !props.children ? 'mt-auto' : undefined}
       >
         {props.children ??
           (props.spec ? (
             <div
               role='img'
               aria-labelledby={id}
-              className={cn('min-w-0', props.compact ? 'h-[280px]' : 'h-80')}
+              className={cn('min-w-0', heightClass)}
             >
               <Suspense fallback={<LoadingState />}>
                 <InsightsChart spec={props.spec} />
@@ -81,10 +102,10 @@ export function InsightsChartCard(props: {
             </div>
           ) : (
             <EmptyState
-              className={props.compact ? 'min-h-[280px]' : 'min-h-80'}
+              className={props.compact ? 'min-h-[260px]' : 'min-h-80'}
             />
           ))}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }

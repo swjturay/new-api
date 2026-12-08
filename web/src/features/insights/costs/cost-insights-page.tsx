@@ -22,8 +22,6 @@ import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useDebounce } from '@/hooks/use-debounce'
@@ -90,19 +88,26 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
   const all = { value: '', label: t('All') }
 
   return (
-    <div className='grid min-w-0 gap-4'>
-      <header className='flex flex-wrap items-center gap-2'>
-        <h2 className='text-xl font-semibold tracking-tight'>
-          {t('Cost Data')}
-        </h2>
-        {data?.in_progress && !query.isPlaceholderData && (
-          <Badge variant='secondary'>{t('This month is in progress')}</Badge>
-        )}
+    <div className='insights-page-stack'>
+      <header className='insights-page-heading'>
+        <div>
+          <div className='flex items-center gap-3'>
+            <h1>{t('Cost Data')}</h1>
+            {data?.in_progress && !query.isPlaceholderData && (
+              <span className='insights-badge insights-badge--progress'>
+                {t('This month is in progress')}
+              </span>
+            )}
+          </div>
+        </div>
       </header>
 
-      <div className='bg-card flex flex-wrap items-center gap-3 rounded-xl border p-3'>
+      <section className='insights-filter-toolbar flex flex-wrap items-center gap-3'>
         <div className='flex items-center gap-2'>
-          <Label className='text-muted-foreground text-xs' htmlFor={monthId}>
+          <Label
+            className='text-muted-foreground text-xs font-semibold'
+            htmlFor={monthId}
+          >
             {t('Cost month')}
           </Label>
           <Input
@@ -117,7 +122,7 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
                 setFilter('month', month)
               }
             }}
-            className='w-auto'
+            className='h-[34px] w-auto'
           />
         </div>
         <InsightsSelect
@@ -143,11 +148,15 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
             {t('Loading...')}
           </span>
         )}
-      </div>
+      </section>
 
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+      {query.isError && (
+        <div className='insights-panel'>
+          <ErrorState onRetry={() => void query.refetch()} />
+        </div>
+      )}
       {query.isPending && (
-        <div role='status'>
+        <div role='status' className='insights-panel'>
           <LoadingState />
         </div>
       )}
@@ -156,21 +165,24 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
           <CostOverview summary={data.summary} />
           <CostTrend trend={data.trend} />
           <CostDepartments data={data} />
-          <Card className='min-w-0'>
-            <CardHeader>
-              <CardTitle>
-                <h2>{t('Monthly accounts')}</h2>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className='space-y-4'>
-              <div className='flex flex-wrap items-center gap-3'>
+          <section className='insights-panel insights-panel--flush min-w-0'>
+            <div className='border-b border-[var(--ins-border)] p-4'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <h2 className='m-0 text-base font-semibold'>
+                  {t('Monthly accounts')}
+                </h2>
+                <span className='text-muted-foreground text-xs tabular-nums'>
+                  {data.accounts.total}
+                </span>
+              </div>
+              <div className='mt-3 flex flex-wrap items-center gap-2'>
                 <Input
                   type='search'
                   aria-label={t('Account name or key')}
                   placeholder={t('Account name or key')}
                   value={filters.q}
                   onChange={(event) => setFilter('q', event.target.value)}
-                  className='w-full sm:w-48'
+                  className='h-[34px] w-full sm:w-48'
                 />
                 <Input
                   type='search'
@@ -180,7 +192,7 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
                   onChange={(event) =>
                     setFilter('contributor', event.target.value)
                   }
-                  className='w-full sm:w-40'
+                  className='h-[34px] w-full sm:w-40'
                 />
                 <InsightsSelect
                   label={t('Payment method')}
@@ -235,6 +247,8 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
                   onChange={(value) => setFilter('registration', value)}
                 />
               </div>
+            </div>
+            <div className='p-4'>
               <CostAccountTable
                 accounts={data.accounts}
                 canEdit={props.canEdit}
@@ -244,8 +258,8 @@ export function CostInsightsPage(props: { canEdit: boolean }) {
                 onPageChange={(page) => setFilter('page', page)}
                 onPageSizeChange={(size) => setFilter('page_size', size)}
               />
-            </CardContent>
-          </Card>
+            </div>
+          </section>
           {props.canEdit && editing && (
             <CostAccountDialog
               account={editing.account}
