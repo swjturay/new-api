@@ -105,14 +105,22 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 			}
 			checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
 			checkZhipu := channelError.ChannelType == constant.ChannelTypeZhipu_v4 && RelayErrorSource(err) == "upstream"
-			frequency, quota := false, false
+			frequency, quota, zhipuExpired := false, false, false
 			if checkZhipu {
-				frequency, quota = zhipuRelayLimitSignals(code, upstream.Type, message)
+				zhipuExpired = isZhipuPlanExpiredSignal(code, upstream.Type, message)
+				if !zhipuExpired {
+					frequency, quota = zhipuRelayLimitSignals(code, upstream.Type, message)
+				}
 			}
 			checkZhipuQuota := quota && !channelError.IsMultiKey && zhipu.enabled && zhipu.autoLinkage
-			if !frequency && (checkCPR || checkZhipuQuota || disable) {
+			disableZhipuExpired := zhipuExpired && zhipu.enabled && zhipu.autoLinkage
+			if !frequency && (checkCPR || checkZhipuQuota || disableZhipuExpired || disable) {
 				reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 				gopool.Go(func() {
+					if disableZhipuExpired {
+						DisableChannel(channelError, "GLM Coding Plan expired (1309): "+zhipuRedactor(channelError.UsingKey).Replace(reason))
+						return
+					}
 					if checkZhipuQuota && handleZhipuRelayQuota(channelError) {
 						return
 					}
@@ -147,13 +155,31 @@ func isCPRQuotaSignal(code, kind, message string) bool {
 	return false
 }
 
+// isZhipuPlanExpiredSignal matches Zhipu Coding Plan subscription expiry (code 1309).
+// Zhipu's quota telemetry API continues returning HTTP 200 with normal window usage
+// after a Coding Plan expires, so expiry must auto-disable directly instead of
+// delegating to quota telemetry linkage (and must not be auto-re-enabled by it).
+func isZhipuPlanExpiredSignal(code, kind, message string) bool {
+	if strings.TrimSpace(code) == "1309" {
+		return true
+	}
+	text := strings.ToLower(strings.Join([]string{code, kind, message}, " "))
+	if strings.Contains(text, "[1309]") ||
+		strings.Contains(text, "套餐已到期") ||
+		strings.Contains(text, "套餐已过期") {
+		return true
+	}
+	return strings.Contains(text, "coding plan") &&
+		(strings.Contains(text, "expired") || strings.Contains(text, "已到期") || strings.Contains(text, "已过期"))
+}
+
 // Zhipu can return the same HTTP status for provider overload and an
 // exhausted subscription window. The provider code takes precedence over text.
 func zhipuRelayLimitSignals(code, kind, message string) (frequency, quota bool) {
 	switch strings.TrimSpace(code) {
 	case "1302", "1303", "1305":
 		return true, false
-	case "1308", "1309", "1310", "1113":
+	case "1308", "1310", "1113":
 		return false, true
 	}
 	text := strings.ToLower(strings.Join([]string{code, kind, message}, " "))

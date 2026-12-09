@@ -526,7 +526,7 @@ func TestZhipuRelayQuotaRefresh(t *testing.T) {
 		{"429", "您的账户已达到速率限制，请您控制请求频率", true, false},
 		{"429", "rate_limit_exceeded", true, false},
 		{"1308", "rate limit exceeded", false, true},
-		{"1309", "", false, true},
+		{"1309", "", false, false},
 		{"1310", "", false, true},
 		{"1113", "rate limit exceeded", false, true},
 		{"429", "周额度已用尽", false, true},
@@ -870,4 +870,80 @@ func TestRecordRelayErrorLogResolvesAutoGroup(t *testing.T) {
 			assert.Equal(t, tc.wantGroup, stored.Group)
 		})
 	}
+}
+
+func TestZhipuPlanExpiredAutoDisablesWithoutQuotaFlapping(t *testing.T) {
+	for _, tc := range []struct {
+		code, message string
+		want          bool
+	}{
+		{"1309", "", true},
+		{"1309", "[1309][您的GLM Coding Plan套餐已到期，暂无法使用][trace]", true},
+		{"", "您的GLM Coding Plan套餐已到期，暂无法使用，前往官方续订后即可恢复https://bigmodel.cn/claude-code。", true},
+		{"429", "GLM Coding Plan subscription expired", true},
+		{"1308", "5h quota exhausted", false},
+		{"1302", "rate limit exceeded", false},
+	} {
+		assert.Equal(t, tc.want, isZhipuPlanExpiredSignal(tc.code, "", tc.message), tc)
+	}
+
+	db := useProviderPluginDatabase(t)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.SystemTask{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.Log{}, &model.SystemTask{})) })
+
+	previous := zhipu
+	t.Cleanup(func() { zhipu = previous })
+	t.Setenv("ZHIPU_SYNC_ENABLED", "true")
+	t.Setenv("ZHIPU_SYNC_AUTO_LINKAGE", "true")
+	ConfigureZhipuTelemetry()
+
+	autoDisable, errorLog := common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = autoDisable, errorLog })
+	// Matches production where global AutomaticDisableChannelEnabled is false.
+	common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = false, false
+
+	ch := model.Channel{
+		Type: constant.ChannelTypeZhipu_v4, BaseURL: new("https://open.bigmodel.cn/api/coding/paas/v4"),
+		Key: "secret-zhipu-1309-key", Name: "zhipu-expired", Group: "shared-glm", Models: "glm-5.4", AutoBan: new(1),
+	}
+	require.NoError(t, ch.Insert())
+
+	// Even when Zhipu's quota endpoint still reports normal 1% usage, 1309 must
+	// disable the channel and subsequent telemetry sync must NOT re-enable it.
+	originalTransport := httpClient.Transport
+	t.Cleanup(func() { httpClient.Transport = originalTransport })
+	httpClient.Transport = cprTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(`{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":1}]}}`)),
+		}, nil
+	})
+
+	channelErr := types.ChannelError{ChannelId: ch.Id, ChannelType: ch.Type, ChannelName: ch.Name, UsingKey: ch.Key, AutoBan: true}
+	expiredErr := types.WithOpenAIError(types.OpenAIError{
+		Code:    "1309",
+		Message: "[1309][您的GLM Coding Plan套餐已到期，暂无法使用] " + ch.Key,
+	}, http.StatusTooManyRequests)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	ProcessChannelError(c, channelErr, expiredErr, nil)
+
+	require.Eventually(t, func() bool {
+		stored, err := model.GetChannelById(ch.Id, true)
+		return err == nil && stored.Status == common.ChannelStatusAutoDisabled
+	}, 2*time.Second, 20*time.Millisecond)
+
+	stored, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Contains(t, stored.OtherInfo, "GLM Coding Plan expired (1309)")
+	assert.NotContains(t, stored.OtherInfo, ch.Key)
+
+	// Background Zhipu quota telemetry sync sees 1% (normal) and MUST keep it disabled.
+	summary, err := zhipu.sync(context.Background(), ch.Id, nil)
+	require.NoError(t, err)
+	assert.Zero(t, summary.AutoEnabled)
+
+	storedAfterSync, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, storedAfterSync.Status)
 }
