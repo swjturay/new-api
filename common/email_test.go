@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	stdmail "net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -560,4 +561,44 @@ func TestSendEmailExplicitStartTLSRejectsUntrustedCertificateByDefault(t *testin
 	err := SendEmail("Verification", "receiver@example.com", "<p>123456</p>")
 	require.Error(t, err)
 	require.Contains(t, fmt.Sprint(err), "certificate")
+}
+
+func TestSendEmailEncodesNonASCIIFromDisplayName(t *testing.T) {
+	server := newFakeSMTPServerWithSTARTTLSAdvertisement(t, false)
+	defer server.close()
+	withSMTPSettings(t)
+
+	SMTPServer = server.host
+	SMTPPort = server.port
+	SMTPSSLEnabled = false
+	SMTPStartTLSEnabled = false
+	SMTPInsecureSkipVerify = true
+	SMTPForceAuthLogin = false
+	SMTPAccount = "sender@163.com"
+	SMTPFrom = "sender@163.com"
+	SMTPToken = "secret"
+	SystemName = "蓝区AI网关"
+
+	err := SendEmail("密码重置", "receiver@hisilicon.com", "<p>reset</p>")
+	require.NoError(t, err)
+
+	select {
+	case raw := <-server.messages:
+		var fromLine string
+		for _, line := range strings.Split(raw, "\r\n") {
+			if strings.HasPrefix(line, "From: ") {
+				fromLine = strings.TrimPrefix(line, "From: ")
+				break
+			}
+		}
+		require.NotEmpty(t, fromLine)
+		require.NotContains(t, fromLine, "蓝区AI网关", "From header display name must be RFC 2047 encoded")
+		require.Contains(t, fromLine, "=?")
+		parsed, parseErr := stdmail.ParseAddress(fromLine)
+		require.NoError(t, parseErr)
+		require.Equal(t, "蓝区AI网关", parsed.Name)
+		require.Equal(t, "sender@163.com", parsed.Address)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SMTP message")
+	}
 }
