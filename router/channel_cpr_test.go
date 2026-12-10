@@ -420,3 +420,106 @@ func TestCPRChannelSync(t *testing.T) {
 	assert.Nil(t, get(0).GetBalanceDetail())
 
 }
+
+func TestCPRScheduleDutyAndPoolAutoLinkage(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.SystemTask{}, &model.UserAccessToken{}, &model.Option{}))
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	oldLogDB := model.LOG_DB
+	model.LOG_DB = db
+	t.Cleanup(func() {
+		model.LOG_DB = oldLogDB
+		conn, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditLog{}))
+
+	t.Cleanup(service.ConfigureCPRTelemetry)
+	t.Setenv("CPR_ADMIN_BASE_URL", "http://cpr-sched.test")
+	t.Setenv("CPR_ADMIN_API_KEY", "sched-admin-key")
+	t.Setenv("CPR_SYNC_AUTO_LINKAGE", "true")
+	service.ConfigureCPRTelemetry()
+
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+
+	nurseryDuty := "offDuty"
+	vip1Duty := "onDuty"
+	vip2Duty := "offDuty"
+	http.DefaultTransport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/admin/client-keys":
+			io.WriteString(w, `{"code":200,"data":{"items":[
+				{"prefix":"sk_nursery1","groups":[{"id":"grp_nursery"}]},
+				{"prefix":"sk_vippool1","groups":[{"id":"grp_vip"}]}
+			]}}`)
+		case "/api/admin/accounts":
+			fmt.Fprintf(w, `{"code":200,"data":{"items":[
+				{"id":"acct_n1","name":"wangzhurui","enabled":true,"status":"normal","scheduleDuty":%q,"groups":[{"id":"grp_nursery"}],"outboundProxyId":"p1","capacity":{"usedSlots":0},"quota":{"limitReached":false,"pausedWindows":[]}},
+				{"id":"acct_v1","name":"zhangxiaodan","enabled":true,"status":"normal","scheduleDuty":%q,"groups":[{"id":"grp_vip"}],"outboundProxyId":"p1","capacity":{"usedSlots":0},"quota":{"limitReached":false,"pausedWindows":[]}},
+				{"id":"acct_v2","name":"taolan","enabled":true,"status":"normal","scheduleDuty":%q,"groups":[{"id":"grp_vip"}],"outboundProxyId":"p1","capacity":{"usedSlots":0},"quota":{"limitReached":false,"pausedWindows":[]}}
+			],"page":{"page":1,"totalPages":1}}}`, nurseryDuty, vip1Duty, vip2Duty)
+		case "/api/admin/proxies":
+			io.WriteString(w, `{"code":200,"data":{"items":[{"id":"p1","name":"US01"}]}}`)
+		default:
+			t.Fatalf("unexpected endpoint %s", r.URL.Path)
+		}
+	})
+
+	on := 1
+	cprURL := "http://cpr-sched.test"
+	chNursery := model.Channel{Name: "nursery", BaseURL: &cprURL, Models: "gpt-6.2-sol", Group: "g1", Key: "sk_nursery1-secret", AutoBan: &on, Status: common.ChannelStatusEnabled}
+	chVIP := model.Channel{Name: "vip-pool", BaseURL: &cprURL, Models: "gpt-6.2-sol", Group: "g2", Key: "sk_vippool1-secret", AutoBan: &on, Status: common.ChannelStatusEnabled}
+	chVIPManual := model.Channel{Name: "vip-manual", BaseURL: &cprURL, Models: "gpt-6.2-sol", Group: "g2", Key: "sk_vippool1-manual", AutoBan: &on, Status: common.ChannelStatusManuallyDisabled}
+	require.NoError(t, model.DB.Create(&chNursery).Error)
+	require.NoError(t, model.DB.Create(&chVIP).Error)
+	require.NoError(t, model.DB.Create(&chVIPManual).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "g1", Model: "gpt-6.2-sol", ChannelId: chNursery.Id, Enabled: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "g2", Model: "gpt-6.2-sol", ChannelId: chVIP.Id, Enabled: true}).Error)
+
+	get := func(id int) *model.Channel {
+		ch, err := model.GetChannelById(id, false)
+		require.NoError(t, err)
+		return ch
+	}
+
+	// 1. Nursery offDuty -> auto-disabled; VIP has 1 onDuty + 1 offDuty -> stays enabled.
+	summary, err := service.SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.AutoDisabled)
+	assert.Equal(t, 0, summary.AutoEnabled)
+	n := get(chNursery.Id)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, n.Status)
+	require.NotNil(t, n.GetCPRTelemetry())
+	assert.Equal(t, "off_duty", n.GetCPRTelemetry().Status)
+	assert.Equal(t, "offDuty", n.GetCPRTelemetry().ScheduleDuty)
+	assert.Equal(t, "CPR account off_duty", n.GetOtherInfo()["status_reason"])
+	assert.Equal(t, common.ChannelStatusEnabled, get(chVIP.Id).Status)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, get(chVIPManual.Id).Status)
+
+	// 2. Both VIP accounts go offDuty -> VIP pool auto-disabled; Nursery returns onDuty -> auto-enabled.
+	nurseryDuty = "onDuty"
+	vip1Duty = "offDuty"
+	summary, err = service.SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.AutoEnabled)
+	assert.Equal(t, 1, summary.AutoDisabled)
+	n = get(chNursery.Id)
+	assert.Equal(t, common.ChannelStatusEnabled, n.Status)
+	assert.Equal(t, "normal", n.GetCPRTelemetry().Status)
+	v := get(chVIP.Id)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, v.Status)
+	assert.Equal(t, "CPR pool has no available accounts", v.GetOtherInfo()["status_reason"])
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, get(chVIPManual.Id).Status)
+
+	// 3. One VIP account returns onDuty -> VIP pool auto-enabled, manual stays disabled.
+	vip2Duty = "onDuty"
+	summary, err = service.SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.AutoEnabled)
+	assert.Equal(t, common.ChannelStatusEnabled, get(chVIP.Id).Status)
+	assert.Equal(t, "CPR pool recovered", get(chVIP.Id).GetOtherInfo()["status_reason"])
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, get(chVIPManual.Id).Status)
+}

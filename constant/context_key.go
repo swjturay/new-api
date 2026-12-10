@@ -86,6 +86,9 @@ const (
 	ContextKeyPreviousResponseID    ContextKey = "previous_response_id"
 	ContextKeyResponsesBoundChannel ContextKey = "responses_bound_channel"
 	ContextKeyPreOutputSwitches     ContextKey = "pre_output_switches"
+	ContextKeyOpenAISessionTenant   ContextKey = "openai_session_tenant"
+	ContextKeyOpenAISessionSeed     ContextKey = "openai_session_seed"
+	ContextKeyOpenAISessionSalted   ContextKey = "openai_session_salted"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"

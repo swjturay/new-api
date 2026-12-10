@@ -691,6 +691,9 @@ func maybeCooldownResponsesWSOverload(c *gin.Context, channelID int, upstream *t
 	if channelID <= 0 || upstream == nil || !service.IsUpstreamOverload(*upstream, status) {
 		return false
 	}
+	if service.IsUpstreamSessionOverload(*upstream, status) {
+		service.RecordSessionOverloadFailure(c)
+	}
 	cooldown := service.OverloadCooldownDuration(parseResponsesWSOverloadRetryAfter(raw))
 	service.SetChannelCooldown(channelID, cooldown)
 	logger.LogWarn(c, common.LogText("responses websocket channel #%d overloaded (code=%v, type=%s), cooling down for %s", channelID, upstream.Code, upstream.Type, cooldown))

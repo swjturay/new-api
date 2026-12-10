@@ -356,6 +356,39 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
+var saltedSessionHeaderNames = []string{
+	"session_id",
+	"conversation_id",
+	"X-Session-Id",
+	"X-Session-Affinity",
+	"X-Conversation-Id",
+	"X-Claude-Code-Session-Id",
+	"X-OpenCode-Session",
+}
+
+// applySaltedSessionHeaders replaces any forwarded session affinity headers
+// with the epoch-salted session ID when the session overload breaker has rotated
+// the current request's session, keeping header and prompt_cache_key aligned.
+func applySaltedSessionHeaders(c *gin.Context, header http.Header) {
+	if c == nil || header == nil {
+		return
+	}
+	salted := strings.TrimSpace(common2.GetContextKeyString(c, appconstant.ContextKeyOpenAISessionSalted))
+	if salted == "" {
+		return
+	}
+	replaced := false
+	for _, name := range saltedSessionHeaderNames {
+		if strings.TrimSpace(header.Get(name)) != "" {
+			header.Set(name, salted)
+			replaced = true
+		}
+	}
+	if !replaced {
+		header.Set("session_id", salted)
+	}
+}
+
 // RequestSigner is an adaptor that signs every upstream request it sends.
 // The request senders call it last, after the header overrides; it may
 // change only the headers and the URL query.
@@ -395,6 +428,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	applySaltedSessionHeaders(c, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
@@ -428,6 +462,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	applySaltedSessionHeaders(c, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
@@ -476,6 +511,7 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	for key, value := range headerOverride {
 		targetHeader.Set(key, value)
 	}
+	applySaltedSessionHeaders(c, targetHeader)
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
 	if _, signs := a.(RequestSigner); signs {
 		targetURL, parseErr := url.Parse(fullRequestURL)

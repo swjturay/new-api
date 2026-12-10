@@ -7,6 +7,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
@@ -15,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -246,6 +248,14 @@ func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common
 		} else {
 			needsBody = needsBody || stripTier
 		}
+		var saltedSessionID string
+		var saltBodyKey bool
+		if err == nil && info.RelayFormat == types.RelayFormatOpenAIResponses && !info.IsChannelTest {
+			saltedSessionID, saltBodyKey, err = resolvePassThroughOpenAISessionSalt(c, info, storage)
+			if err == nil && saltedSessionID != "" && saltBodyKey {
+				needsBody = true
+			}
+		}
 		if needsBody && err == nil {
 			var original []byte
 			original, err = storage.Bytes()
@@ -256,7 +266,10 @@ func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common
 			if err == nil {
 				data, err = finalizeRequestPolicy(info, data)
 			}
-			if !mapped && !forceStore && !checkEffort && len(data) == len(original) {
+			if err == nil && saltedSessionID != "" && saltBodyKey {
+				data, err = ojson.SetBytes(data, "prompt_cache_key", saltedSessionID)
+			}
+			if !mapped && !forceStore && !checkEffort && !(saltedSessionID != "" && saltBodyKey) && len(data) == len(original) {
 				data = nil
 			}
 		}
@@ -274,4 +287,126 @@ func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common
 		return nil, nil, apiErr
 	}
 	return common.NewReplayableBodyReader(storage), closer, nil
+}
+
+var openAISessionFallbackHeaders = []string{
+	"session_id",
+	"conversation_id",
+	"X-Session-Id",
+	"X-Session-Affinity",
+	"X-Conversation-Id",
+	"X-Claude-Code-Session-Id",
+	"X-OpenCode-Session",
+}
+
+func extractIncomingOpenAISessionHeader(c *gin.Context, info *relaycommon.RelayInfo) string {
+	if c != nil && c.Request != nil {
+		for _, name := range openAISessionFallbackHeaders {
+			if val := strings.TrimSpace(c.Request.Header.Get(name)); val != "" {
+				return val
+			}
+		}
+	}
+	if info != nil && len(info.RequestHeaders) > 0 {
+		for _, name := range openAISessionFallbackHeaders {
+			for k, v := range info.RequestHeaders {
+				if strings.EqualFold(strings.TrimSpace(k), name) {
+					if val := strings.TrimSpace(v); val != "" {
+						return val
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func isStatelessOpenAISession(c *gin.Context, previousResponseID string) bool {
+	if strings.TrimSpace(previousResponseID) != "" {
+		return false
+	}
+	if c == nil {
+		return true
+	}
+	if common.GetContextKeyString(c, constant.ContextKeyPreviousResponseID) != "" {
+		return false
+	}
+	return common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) == 0
+}
+
+func resolvePassThroughOpenAISessionSalt(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) (salted string, saltBodyKey bool, err error) {
+	if info == nil || info.IsChannelTest {
+		return "", false, nil
+	}
+	var cacheKey, prevID string
+	if storage != nil {
+		fields, readErr := common.ReadBodyJSONFields(storage, "prompt_cache_key", "previous_response_id")
+		if readErr != nil {
+			return "", false, readErr
+		}
+		if len(fields) >= 1 && fields[0].Type == ojson.String {
+			cacheKey = strings.TrimSpace(fields[0].String())
+		}
+		if len(fields) >= 2 && fields[1].Type == ojson.String {
+			prevID = strings.TrimSpace(fields[1].String())
+		}
+	}
+	if !isStatelessOpenAISession(c, prevID) {
+		if c != nil {
+			common.SetContextKey(c, constant.ContextKeyOpenAISessionSalted, "")
+		}
+		return "", false, nil
+	}
+	rawSeed := cacheKey
+	hasBodyKey := cacheKey != ""
+	if rawSeed == "" {
+		rawSeed = extractIncomingOpenAISessionHeader(c, info)
+	}
+	if rawSeed == "" {
+		return "", false, nil
+	}
+	effective, rotated := service.ResolveSaltedOpenAISessionID(c, service.OpenAISessionTenantScope(info), rawSeed)
+	if !rotated {
+		return "", false, nil
+	}
+	return effective, hasBodyKey, nil
+}
+
+func applyOpenAISessionOverloadSalting(c *gin.Context, info *relaycommon.RelayInfo, data []byte) ([]byte, error) {
+	if info == nil || info.IsChannelTest || info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses {
+		return data, nil
+	}
+	prevID := ""
+	if v := ojson.GetBytes(data, "previous_response_id"); v.Type == ojson.String {
+		prevID = strings.TrimSpace(v.String())
+	}
+	if !isStatelessOpenAISession(c, prevID) {
+		if c != nil {
+			common.SetContextKey(c, constant.ContextKeyOpenAISessionSalted, "")
+		}
+		return data, nil
+	}
+	cacheKey := ""
+	if v := ojson.GetBytes(data, "prompt_cache_key"); v.Type == ojson.String {
+		cacheKey = strings.TrimSpace(v.String())
+	}
+	// If already salted on this attempt (e.g., by cross-protocol converter), stay idempotent.
+	if c != nil {
+		if existingSalted := common.GetContextKeyString(c, constant.ContextKeyOpenAISessionSalted); existingSalted != "" && cacheKey == existingSalted {
+			return data, nil
+		}
+	}
+	rawSeed := cacheKey
+	hasBodyKey := cacheKey != ""
+	if rawSeed == "" {
+		rawSeed = extractIncomingOpenAISessionHeader(c, info)
+	}
+	if rawSeed == "" {
+		return data, nil
+	}
+	effective, rotated := service.ResolveSaltedOpenAISessionID(c, service.OpenAISessionTenantScope(info), rawSeed)
+	if !rotated || !hasBodyKey {
+		return data, nil
+	}
+	return ojson.SetBytes(data, "prompt_cache_key", effective)
 }

@@ -160,6 +160,8 @@ func MarkRequestPolicySuccess(c *gin.Context, stream *relaycommon.StreamStatus) 
 	decision := PolicyDecision{Action: "success", Reason: "request_completed", Source: "upstream"}
 	if !state.Successful {
 		decision = PolicyDecision{Action: "stop", Reason: "stream_not_successful", Source: "system"}
+	} else {
+		RecordSessionOverloadSuccess(c)
 	}
 	channelID := 0
 	if c != nil {

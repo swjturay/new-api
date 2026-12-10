@@ -18,6 +18,7 @@ type ChannelCPRTelemetry struct {
 	PlanTypeDisplay             string   `json:"plan_type_display"`
 	ProxyName                   string   `json:"proxy_name"`
 	Status                      string   `json:"status"`
+	ScheduleDuty                string   `json:"schedule_duty,omitempty"`
 	Enabled                     bool     `json:"enabled"`
 	LimitReached                bool     `json:"limit_reached"`
 	ErrorReason                 string   `json:"error_reason"`
@@ -57,7 +58,7 @@ func (channel *Channel) GetCPRTelemetry() *ChannelCPRTelemetry {
 
 func (t *ChannelCPRTelemetry) IsUnschedulable() bool {
 	switch t.Status {
-	case "quota_exhausted", "quota_paused", "disabled", "error":
+	case "quota_exhausted", "quota_paused", "disabled", "error", "off_duty":
 		return true
 	}
 	return false

@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	appconstant "github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -43,22 +46,27 @@ func (a *Adaptor) attachCrossProtocolResponsesSessionAffinity(
 		return
 	}
 
-	if existing := extractJSONStringValue(responsesRequest.PromptCacheKey); existing != "" {
-		a.derivedResponsesSessionID = existing
+	rawSessionID := extractJSONStringValue(responsesRequest.PromptCacheKey)
+	if rawSessionID == "" {
+		rawSessionID = deriveCrossProtocolResponsesSessionID(c, info, sourceRequest)
+	}
+	if rawSessionID == "" {
 		return
 	}
 
-	sessionID := deriveCrossProtocolResponsesSessionID(c, info, sourceRequest)
-	if sessionID == "" {
-		return
+	effectiveSessionID := rawSessionID
+	if strings.TrimSpace(responsesRequest.PreviousResponseID) == "" &&
+		common.GetContextKeyString(c, appconstant.ContextKeyPreviousResponseID) == "" &&
+		common.GetContextKeyInt(c, appconstant.ContextKeyResponsesBoundChannel) == 0 {
+		effectiveSessionID, _ = service.ResolveSaltedOpenAISessionID(c, tenantSessionScope(info), rawSessionID)
 	}
 
-	raw, err := json.Marshal(sessionID)
+	raw, err := json.Marshal(effectiveSessionID)
 	if err != nil {
 		return
 	}
 	responsesRequest.PromptCacheKey = raw
-	a.derivedResponsesSessionID = sessionID
+	a.derivedResponsesSessionID = effectiveSessionID
 }
 
 // applyResponsesSessionHeader propagates the derived cross-protocol session ID as

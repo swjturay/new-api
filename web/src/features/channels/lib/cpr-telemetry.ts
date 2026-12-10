@@ -54,6 +54,8 @@ export function cprHealth(
       return { label: t('Credential error'), variant: 'danger' }
     case 'protected':
       return { label: t('Partially protected'), variant: 'warning' }
+    case 'off_duty':
+      return { label: t('Off duty'), variant: 'neutral' }
     case 'disabled':
       return { label: t('Account disabled'), variant: 'neutral' }
     default:

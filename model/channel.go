@@ -959,6 +959,26 @@ func UpdateCPRChannelStatus(observed *Channel, status int, reason string) (bool,
 	})
 }
 
+// UpdateCPRPoolChannelStatus links a multi-account CPR pool channel's status to
+// whether its bound CPR group(s) currently have any schedulable on-duty account.
+// It never overrides manual disables and only re-enables channels previously
+// auto-disabled by CPR linkage.
+func UpdateCPRPoolChannelStatus(observed *Channel, status int, reason string) (bool, error) {
+	if status != common.ChannelStatusEnabled && status != common.ChannelStatusAutoDisabled {
+		return false, nil
+	}
+	return updateChannelStatus(context.Background(), observed.Id, "", status, reason, func(stored *Channel) bool {
+		if !stored.sameCPRIdentity(observed) {
+			return false
+		}
+		if status == common.ChannelStatusEnabled {
+			prevReason, _ := stored.GetOtherInfo()["status_reason"].(string)
+			return strings.HasPrefix(prevReason, "CPR ")
+		}
+		return true
+	})
+}
+
 func updateChannelStatus(ctx context.Context, channelId int, usingKey string, status int, reason string, matchesObservation func(*Channel) bool) (changed bool, err error) {
 	// A status set by hand names no key and is never an automatic disable; it
 	// reaches every node within seconds. An automatic change, a disable after a

@@ -101,6 +101,7 @@ type cprAccount struct {
 	ID, Name, Notes, Email                            string
 	PlanType, PlanTypeDisplay                         string
 	Status, ErrorReason, ErrorMessage                 string
+	ScheduleDuty                                      string `json:"scheduleDuty"`
 	OutboundProxyID                                   string
 	AccessTokenExpiresAt, AccessTokenExpiresAtDisplay string
 	Enabled                                           *bool
@@ -206,6 +207,7 @@ func (a *cprAccount) telemetry(proxy string, now int64, redact *strings.Replacer
 		PlanType:                    redact.Replace(a.PlanType),
 		PlanTypeDisplay:             redact.Replace(a.PlanTypeDisplay),
 		ProxyName:                   redact.Replace(proxy),
+		ScheduleDuty:                redact.Replace(a.ScheduleDuty),
 		Enabled:                     *a.Enabled,
 		LimitReached:                a.Quota.LimitReached,
 		ErrorReason:                 redact.Replace(a.ErrorReason),
@@ -227,6 +229,8 @@ func (a *cprAccount) telemetry(proxy string, now int64, redact *strings.Replacer
 		t.Status = "quota_paused"
 	case a.Status == "error" || t.ErrorReason != "":
 		t.Status = "error"
+	case a.Status == "off_duty" || strings.EqualFold(strings.TrimSpace(a.ScheduleDuty), "offDuty"):
+		t.Status = "off_duty"
 	case t.ProtectionRulesCount > 0 || t.RateLimitedUntil != "":
 		t.Status = "protected"
 	default:
@@ -248,11 +252,19 @@ func (a *cprAccount) telemetry(proxy string, now int64, redact *strings.Replacer
 	return t
 }
 
+func isValidCPRAccount(acct *cprAccount) bool {
+	return acct != nil && acct.ID != "" && acct.Enabled != nil &&
+		slices.Contains([]string{"normal", "quota_exhausted", "quota_paused", "error", "disabled", "off_duty"}, acct.Status)
+}
+
 // A matching host identifies a candidate, but cannot identify a tenant's account.
-func matchCPRChannel(ch *model.Channel, host string, keys []cprKey, groups map[string][]*cprAccount) (*cprAccount, bool) {
+// When the matched client key maps unambiguously to one account, acct is non-nil;
+// when it maps to a multi-account (or empty) CPR group pool, acct is nil and
+// poolAccounts holds the deduplicated member slice (non-nil).
+func matchCPRChannel(ch *model.Channel, host string, keys []cprKey, groups map[string][]*cprAccount) (*cprAccount, []*cprAccount, bool) {
 	candidate := hasCPRHost(ch, host)
 	if ch.BaseURL != nil && *ch.BaseURL != "" && !candidate {
-		return nil, false
+		return nil, nil, false
 	}
 	var matched *cprKey
 	for i := range keys {
@@ -261,26 +273,34 @@ func matchCPRChannel(ch *model.Channel, host string, keys []cprKey, groups map[s
 			continue
 		}
 		if matched != nil {
-			return nil, true
+			return nil, nil, true
 		}
 		matched = k
 	}
 	if matched == nil {
-		return nil, candidate
+		return nil, nil, candidate
 	}
 	if ch.ChannelInfo.IsMultiKey {
-		return nil, true
+		return nil, nil, true
 	}
-	var acct *cprAccount
+	seen := make(map[string]struct{})
+	poolAccounts := make([]*cprAccount, 0)
 	for _, g := range matched.Groups {
 		for _, a := range groups[g.ID] {
-			if acct != nil && acct.ID != a.ID {
-				return nil, true
+			if _, ok := seen[a.ID]; ok {
+				continue
 			}
-			acct = a
+			seen[a.ID] = struct{}{}
+			poolAccounts = append(poolAccounts, a)
 		}
 	}
-	return acct, true
+	if len(poolAccounts) == 1 {
+		return poolAccounts[0], poolAccounts, true
+	}
+	if len(matched.Groups) > 0 {
+		return nil, poolAccounts, true
+	}
+	return nil, nil, true
 }
 
 type cprLogCounts struct {
@@ -388,14 +408,18 @@ func (s *cprSync) sync(ctx context.Context, channelID int, requireCPRHost bool) 
 		names[p.ID] = p.Name
 	}
 	matched := map[int]*cprAccount{}
+	matchedPools := map[int][]*cprAccount{}
 	var ids []int
 	for i := range channels {
 		ch := &channels[i]
-		acct, candidate := matchCPRChannel(ch, base.Host, keys, groups)
+		acct, poolAccts, candidate := matchCPRChannel(ch, base.Host, keys, groups)
 		if acct != nil {
 			ids = append(ids, ch.Id)
 			matched[ch.Id] = acct
 			continue
+		}
+		if poolAccts != nil && (channelID == 0 || requireCPRHost) {
+			matchedPools[ch.Id] = poolAccts
 		}
 		if candidate || channelID != 0 {
 			result.Unmatched++
@@ -406,7 +430,7 @@ func (s *cprSync) sync(ctx context.Context, channelID int, requireCPRHost bool) 
 			}
 		}
 	}
-	if channelID != 0 && len(ids) == 0 {
+	if channelID != 0 && len(ids) == 0 && len(matchedPools) == 0 {
 		return result, ErrCPRUnmatched
 	}
 	now := time.Now().Unix()
@@ -415,13 +439,56 @@ func (s *cprSync) sync(ctx context.Context, channelID int, requireCPRHost bool) 
 		return result, err
 	}
 	result.SyncedAt = now
+	noopRedact := strings.NewReplacer()
 	for i := range channels {
 		ch := &channels[i]
 		acct := matched[ch.Id]
 		if acct == nil {
+			poolAccts, ok := matchedPools[ch.Id]
+			if !ok || !s.status.AutoLinkage {
+				continue
+			}
+			valid := true
+			schedulable := 0
+			for _, member := range poolAccts {
+				if !isValidCPRAccount(member) {
+					valid = false
+					break
+				}
+				if !member.telemetry("", now, noopRedact).IsUnschedulable() {
+					schedulable++
+				}
+			}
+			if !valid {
+				result.Errors = append(result.Errors, fmt.Sprintf("invalid CPR pool account state for channel %d", ch.Id))
+				continue
+			}
+			status := common.ChannelStatusAutoDisabled
+			reason := "CPR pool has no available accounts"
+			if schedulable > 0 {
+				status = common.ChannelStatusEnabled
+				reason = "CPR pool recovered"
+			}
+			changed, err := model.UpdateCPRPoolChannelStatus(ch, status, reason)
+			if err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("failed to link CPR pool channel %d status", ch.Id))
+				continue
+			}
+			if requireCPRHost {
+				result.Synced++
+			}
+			if changed {
+				if status == common.ChannelStatusEnabled {
+					result.AutoEnabled++
+					notifyChannelEnabled(ch.Id, ch.Name)
+				} else {
+					result.AutoDisabled++
+					notifyChannelDisabled(ch.Id, ch.Name, "", reason)
+				}
+			}
 			continue
 		}
-		if acct.ID == "" || acct.Enabled == nil || !slices.Contains([]string{"normal", "quota_exhausted", "quota_paused", "error", "disabled"}, acct.Status) {
+		if !isValidCPRAccount(acct) {
 			result.Errors = append(result.Errors, fmt.Sprintf("invalid CPR account state for channel %d", ch.Id))
 			continue
 		}
