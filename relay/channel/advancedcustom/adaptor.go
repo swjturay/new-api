@@ -42,6 +42,9 @@ type Adaptor struct {
 	// it chose instead.
 	upstreamPath string
 	upstreamURL  string
+	// derivedResponsesSessionID holds the session UUID attached to converted
+	// OpenAI Responses requests so SetupRequestHeader can mirror it in session_id.
+	derivedResponsesSessionID string
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
@@ -278,6 +281,7 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 	if a.route.ForceUpstreamStream && a.route.ConvertsToResponses() {
 		header.Set("Accept", "text/event-stream")
 	}
+	a.applyResponsesSessionHeader(header)
 	auth := a.route.Auth
 	if auth == nil {
 		header.Set("Authorization", "Bearer "+info.ApiKey)
@@ -647,6 +651,7 @@ func (a *Adaptor) convertCrossProtocolResponsesRequest(c *gin.Context, info *rel
 	if a.route.ForceStoreFalse {
 		responsesRequest.Store = []byte("false")
 	}
+	a.attachCrossProtocolResponsesSessionAffinity(c, info, request, responsesRequest)
 	return responsesRequest, nil
 }
 
