@@ -245,8 +245,9 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 			}
 			if !passAll {
 				matched := false
+				lowerName := strings.ToLower(name)
 				for _, re := range passthroughRegex {
-					if re.MatchString(name) {
+					if re.MatchString(name) || re.MatchString(lowerName) {
 						matched = true
 						break
 					}
@@ -358,7 +359,10 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 
 var saltedSessionHeaderNames = []string{
 	"session_id",
+	"session-id",
 	"conversation_id",
+	"conversation-id",
+	"thread-id",
 	"X-Session-Id",
 	"X-Session-Affinity",
 	"X-Conversation-Id",
@@ -366,9 +370,23 @@ var saltedSessionHeaderNames = []string{
 	"X-OpenCode-Session",
 }
 
+// saltedSessionDropHeaderNames lists upstream Codex/OpenAI stateful headers
+// that are bound to the previous session or upstream account. When the overload
+// breaker rotates a session via salting, forwarding these stale headers would
+// either override the salted session ID in CPR (x-codex-turn-metadata has higher
+// priority than session_id/prompt_cache_key) or replay an opaque turn_state from
+// the overloaded account onto a different account.
+var saltedSessionDropHeaderNames = []string{
+	"x-codex-turn-state",
+	"x-codex-turn-metadata",
+	"x-codex-window-id",
+	"x-codex-parent-thread-id",
+}
+
 // applySaltedSessionHeaders replaces any forwarded session affinity headers
 // with the epoch-salted session ID when the session overload breaker has rotated
-// the current request's session, keeping header and prompt_cache_key aligned.
+// the current request's session, keeping header and prompt_cache_key aligned
+// while stripping stale account/session-bound Codex state headers.
 func applySaltedSessionHeaders(c *gin.Context, header http.Header) {
 	if c == nil || header == nil {
 		return
@@ -376,6 +394,9 @@ func applySaltedSessionHeaders(c *gin.Context, header http.Header) {
 	salted := strings.TrimSpace(common2.GetContextKeyString(c, appconstant.ContextKeyOpenAISessionSalted))
 	if salted == "" {
 		return
+	}
+	for _, name := range saltedSessionDropHeaderNames {
+		header.Del(name)
 	}
 	replaced := false
 	for _, name := range saltedSessionHeaderNames {

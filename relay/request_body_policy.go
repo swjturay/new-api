@@ -291,7 +291,10 @@ func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common
 
 var openAISessionFallbackHeaders = []string{
 	"session_id",
+	"session-id",
 	"conversation_id",
+	"conversation-id",
+	"thread-id",
 	"X-Session-Id",
 	"X-Session-Affinity",
 	"X-Conversation-Id",

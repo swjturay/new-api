@@ -207,6 +207,34 @@ func TestProcessHeaderOverride_PassHeadersTemplateSetsRuntimeHeaders(t *testing.
 	require.Empty(t, upstreamReq.Header.Get("X-Codex-Beta-Features"))
 }
 
+func TestProcessHeaderOverride_RegexPassthroughMatchesCanonicalHeaders(t *testing.T) {
+	t.Parallel()
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	ctx.Request.Header.Set("X-Codex-Turn-State", "opaque-state-1")
+	ctx.Request.Header.Set("X-Codex-Beta-Features", "responses_websockets_v2")
+	ctx.Request.Header.Set("Authorization", "Bearer client-secret")
+
+	info := &relaycommon.RelayInfo{
+		IsChannelTest: false,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			HeadersOverride: map[string]any{
+				"re:^X-Codex-": "",
+			},
+		},
+	}
+
+	headers, err := processHeaderOverride(info, ctx)
+	require.NoError(t, err)
+	require.Equal(t, "opaque-state-1", headers["x-codex-turn-state"])
+	require.Equal(t, "responses_websockets_v2", headers["x-codex-beta-features"])
+	_, hasAuth := headers["authorization"]
+	require.False(t, hasAuth)
+}
+
 func TestToWebSocketURL(t *testing.T) {
 	for input, want := range map[string]string{
 		"https://api.openai.com/v1/responses":             "wss://api.openai.com/v1/responses",

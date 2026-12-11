@@ -27,7 +27,10 @@ var explicitSessionHeaderNames = []string{
 	"X-Session-Affinity",
 	"X-Session-Id",
 	"session_id",
+	"session-id",
 	"conversation_id",
+	"conversation-id",
+	"thread-id",
 	"X-Conversation-Id",
 	"X-OpenCode-Session",
 }
