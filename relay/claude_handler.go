@@ -22,6 +22,9 @@ import (
 func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 
 	info.InitChannelMeta(c)
+	if newAPIError = ValidateCodexClientAccess(c, info); newAPIError != nil {
+		return newAPIError
+	}
 
 	claudeReq, ok := info.Request.(*dto.ClaudeRequest)
 

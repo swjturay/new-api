@@ -52,6 +52,9 @@ func imageRequestContext(parent context.Context) (context.Context, context.Cance
 
 func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	if newAPIError = ValidateCodexClientAccess(c, info); newAPIError != nil {
+		return newAPIError
+	}
 	info.BillingImageCount = nil
 	info.ImageRequestCount = 0
 

@@ -23,6 +23,9 @@ import (
 // The returned adaptor retains route/conversion state for DoRequest/DoResponse.
 func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto.OpenAIResponsesRequest) (relaychannel.Adaptor, common.ReplayableBody, io.Closer, *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	if apiErr := ValidateCodexClientAccess(c, info); apiErr != nil {
+		return nil, nil, nil, apiErr
+	}
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
 		return nil, nil, nil, types.NewErrorWithStatusCode(
@@ -56,6 +59,15 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+		}
+		if info.ChannelSetting.ResponsesPreflightValidation && info.RelayMode == relayconstant.RelayModeResponses {
+			rawBytes, readErr := storage.Bytes()
+			if readErr != nil {
+				return nil, nil, nil, types.NewError(readErr, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+			}
+			if apiErr := ValidateResponsesPreflight(info, rawBytes); apiErr != nil {
+				return nil, nil, nil, apiErr
+			}
 		}
 		body, closer, apiErr := passThroughBody(c, info, storage)
 		return adaptor, body, closer, apiErr
@@ -100,6 +112,9 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 	}
 	if apiErr = requestplugin.Egress(c, info, jsonData); apiErr != nil {
+		return nil, nil, nil, apiErr
+	}
+	if apiErr = ValidateResponsesPreflight(info, jsonData); apiErr != nil {
 		return nil, nil, nil, apiErr
 	}
 

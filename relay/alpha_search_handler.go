@@ -21,6 +21,9 @@ import (
 
 func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	if newAPIError = ValidateCodexClientAccess(c, info); newAPIError != nil {
+		return newAPIError
+	}
 
 	switch info.ChannelType {
 	case constant.ChannelTypeSub2API,
