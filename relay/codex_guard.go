@@ -87,51 +87,31 @@ var validResponsesReasoningEfforts = map[string]struct{}{
 	"medium":  {},
 	"high":    {},
 	"xhigh":   {},
+	"max":     {},
 }
 
-var validResponsesInputItemTypes = map[string]struct{}{
-	"message":                 {},
-	"item_reference":          {},
-	"reasoning":               {},
-	"function_call":           {},
-	"function_call_output":    {},
-	"computer_call":           {},
-	"computer_call_output":    {},
-	"web_search_call":         {},
-	"file_search_call":        {},
-	"image_generation_call":   {},
-	"code_interpreter_call":   {},
-	"local_shell_call":        {},
-	"local_shell_call_output": {},
-	"shell_call":              {},
-	"shell_call_output":       {},
-	"apply_patch_call":        {},
-	"apply_patch_call_output": {},
-	"custom_tool_call":        {},
-	"custom_tool_call_output": {},
-	"mcp_list_tools":          {},
-	"mcp_approval_request":    {},
-	"mcp_approval_response":   {},
-	"mcp_call":                {},
-	"compaction":              {},
-	"compaction_summary":      {},
-	"tool_search_call":        {},
-	"tool_search_output":      {},
+// invalidResponsesInputItemTypes lists known malformed or foreign-protocol
+// input item types (for example legacy "local_shell" instead of
+// "local_shell_call", or Anthropic Messages content block types) that OpenAI's
+// Responses API always rejects with HTTP 400. A targeted denylist is used
+// instead of a closed allowlist so forward-compatible Codex item types such as
+// "additional_tools" are never erroneously rejected.
+var invalidResponsesInputItemTypes = map[string]struct{}{
+	"local_shell":            {},
+	"tool_use":               {},
+	"tool_result":            {},
+	"thinking":               {},
+	"redacted_thinking":      {},
+	"server_tool_use":        {},
+	"web_search_tool_result": {},
+	"text":                   {},
+	"image":                  {},
+	"document":               {},
 }
 
-func isValidResponsesInputItemType(itemType string) bool {
-	if _, ok := validResponsesInputItemTypes[itemType]; ok {
-		return true
-	}
-	// Allow forward-compatible OpenAI Responses tool/compaction item types while
-	// rejecting known invalid values such as "local_shell", "tool_use", "thinking".
-	if strings.HasPrefix(itemType, "mcp_") ||
-		strings.HasPrefix(itemType, "compaction") ||
-		strings.HasSuffix(itemType, "_call") ||
-		strings.HasSuffix(itemType, "_call_output") {
-		return true
-	}
-	return false
+func isInvalidResponsesInputItemType(itemType string) bool {
+	_, bad := invalidResponsesInputItemTypes[itemType]
+	return bad
 }
 
 func preflightBadRequest(msg string) *types.NewAPIError {
@@ -191,7 +171,7 @@ func ValidateResponsesPreflight(info *relaycommon.RelayInfo, rawBody []byte) *ty
 		itemType := ""
 		if typeVal.Exists() && typeVal.Type == ojson.String {
 			itemType = strings.TrimSpace(typeVal.String())
-			if itemType != "" && !isValidResponsesInputItemType(itemType) {
+			if itemType != "" && isInvalidResponsesInputItemType(itemType) {
 				validationErr = preflightBadRequest(fmt.Sprintf("invalid 'input[%d].type': unsupported item type %q", idx, itemType))
 				return false
 			}
