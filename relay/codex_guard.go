@@ -81,13 +81,15 @@ func ValidateCodexClientAccess(c *gin.Context, info *relaycommon.RelayInfo) *typ
 }
 
 var validResponsesReasoningEfforts = map[string]struct{}{
-	"none":    {},
-	"minimal": {},
-	"low":     {},
-	"medium":  {},
-	"high":    {},
-	"xhigh":   {},
-	"max":     {},
+	"none":       {},
+	"minimal":    {},
+	"low":        {},
+	"medium":     {},
+	"high":       {},
+	"xhigh":      {},
+	"max":        {},
+	"ultra":      {},
+	"persistent": {},
 }
 
 // invalidResponsesInputItemTypes lists known malformed or foreign-protocol

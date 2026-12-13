@@ -2,7 +2,7 @@ package ratio_setting
 
 import "slices"
 
-var reasoningLevels = [...]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+var reasoningLevels = [...]string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 
 func ReasoningEffortRank(effort string) int {
 	return slices.Index(reasoningLevels[:], effort)

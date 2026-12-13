@@ -107,6 +107,8 @@ func TestValidateResponsesPreflight(t *testing.T) {
 		`{"model":"gpt-6.2-sol","input":"hello"}`,
 		`{"model":"gpt-6.2-sol","reasoning":{"effort":"xhigh"},"input":[{"type":"additional_tools","tools":[]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"reasoning","id":"rs_123","summary":[{"type":"summary_text","text":"thought"}]},{"type":"mcp_call","id":"mcp_1","name":"foo"},{"type":"local_shell_call","id":"lsc_1"},{"type":"web_search_call","id":"ws_1"},{"type":"image_generation_call","id":"ig_1"}]}`,
 		`{"model":"gpt-6.2-sol","reasoning":{"effort":"max"},"input":[{"type":"reasoning","id":"rs_empty","content":[]}]}`,
+		`{"model":"gpt-6.3-astra","reasoning":{"effort":"ultra"},"input":"hi"}`,
+		`{"model":"gpt-6.3-astra","reasoning":{"effort":"persistent"},"input":"hi"}`,
 	}
 	for _, body := range validBodies {
 		assert.Nil(t, ValidateResponsesPreflight(newInfo(relayconstant.RelayModeResponses), []byte(body)), "expected valid body: %s", body)
@@ -139,7 +141,7 @@ func TestValidateResponsesPreflight(t *testing.T) {
 		},
 		{
 			name: "invalid reasoning effort",
-			body: `{"model":"gpt-6.2-sol","reasoning":{"effort":"ultra"},"input":"hi"}`,
+			body: `{"model":"gpt-6.2-sol","reasoning":{"effort":"turbo"},"input":"hi"}`,
 			want: "reasoning.effort",
 		},
 	}
