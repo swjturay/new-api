@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -244,4 +245,77 @@ func TestToWebSocketURL(t *testing.T) {
 	} {
 		assert.Equal(t, want, toWebSocketURL(input), input)
 	}
+}
+
+func TestProcessHeaderOverride_CodexClientOnlyAutoPassthrough(t *testing.T) {
+	t.Parallel()
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	ctx.Request.Header.Set("User-Agent", "Codex Desktop/0.177.4 (Windows 10.0.26300; x86_64)")
+	ctx.Request.Header.Set("Session-Id", "sess-auto-1")
+	ctx.Request.Header.Set("Thread-Id", "thr-auto-1")
+	ctx.Request.Header.Set("X-Codex-Turn-State", "opaque-turn-state")
+	ctx.Request.Header.Set("X-Codex-Turn-Metadata", `{"workspaces":{}}`)
+	ctx.Request.Header.Set("Originator", "Codex Desktop")
+	ctx.Request.Header.Set("Version", "0.177.4")
+	ctx.Request.Header.Set("X-Unrelated-Secret", "should-not-pass")
+
+	// 1. Even with empty header_override, codex_client_only forwards all present Codex headers.
+	info := &relaycommon.RelayInfo{
+		IsChannelTest: false,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{CodexClientOnly: true},
+		},
+	}
+	headers, err := processHeaderOverride(info, ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "Codex Desktop/0.177.4 (Windows 10.0.26300; x86_64)", headers["user-agent"])
+	assert.Equal(t, "sess-auto-1", headers["session-id"])
+	assert.Equal(t, "thr-auto-1", headers["thread-id"])
+	assert.Equal(t, "opaque-turn-state", headers["x-codex-turn-state"])
+	assert.Equal(t, `{"workspaces":{}}`, headers["x-codex-turn-metadata"])
+	assert.Equal(t, "Codex Desktop", headers["originator"])
+	assert.Equal(t, "0.177.4", headers["version"])
+	_, hasUnrelated := headers["x-unrelated-secret"]
+	assert.False(t, hasUnrelated)
+
+	// 2. Explicit channel header_override still wins over automatic passthrough.
+	infoExplicit := &relaycommon.RelayInfo{
+		IsChannelTest: false,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{CodexClientOnly: true},
+			HeadersOverride: map[string]any{
+				"user-agent": "custom-codex/1.0",
+			},
+		},
+	}
+	headersExplicit, err := processHeaderOverride(infoExplicit, ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "custom-codex/1.0", headersExplicit["user-agent"])
+	assert.Equal(t, "sess-auto-1", headersExplicit["session-id"])
+
+	// 3. ChannelTest skips automatic client header passthrough.
+	infoTest := &relaycommon.RelayInfo{
+		IsChannelTest: true,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{CodexClientOnly: true},
+		},
+	}
+	headersTest, err := processHeaderOverride(infoTest, ctx)
+	require.NoError(t, err)
+	assert.Empty(t, headersTest)
+
+	// 4. Channels without codex_client_only do not auto-forward Codex headers.
+	infoOff := &relaycommon.RelayInfo{
+		IsChannelTest: false,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{CodexClientOnly: false},
+		},
+	}
+	headersOff, err := processHeaderOverride(infoOff, ctx)
+	require.NoError(t, err)
+	assert.Empty(t, headersOff)
 }

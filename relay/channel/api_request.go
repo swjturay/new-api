@@ -184,6 +184,31 @@ func applyHeaderOverridePlaceholders(template string, c *gin.Context, apiKey str
 	return template, true, nil
 }
 
+// defaultCodexClientOnlyPassthroughHeaders lists the Codex client affinity,
+// turn-state, and identity headers automatically forwarded when a channel has
+// codex_client_only enabled. Explicit channel header_override rules still win.
+var defaultCodexClientOnlyPassthroughHeaders = []string{
+	"session_id",
+	"session-id",
+	"conversation_id",
+	"conversation-id",
+	"thread-id",
+	"x-codex-turn-state",
+	"x-codex-turn-metadata",
+	"x-codex-window-id",
+	"x-codex-parent-thread-id",
+	"x-codex-beta-features",
+	"x-codex-turn-id",
+	"x-openai-subagent",
+	"x-client-request-id",
+	"x-openai-internal-codex-responses-lite",
+	"x-openai-memgen-request",
+	"x-responsesapi-include-timing-metrics",
+	"originator",
+	"version",
+	"user-agent",
+}
+
 // processHeaderOverride applies channel header overrides, with placeholder substitution.
 // Supported placeholders:
 //   - {api_key}: resolved to the channel API key
@@ -203,6 +228,14 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 	headerOverrideSource := common.GetEffectiveHeaderOverride(info)
 	// Background polling has no client request from which to copy headers.
 	hasClientRequest := !info.IsChannelTest && c != nil && c.Request != nil
+
+	if hasClientRequest && info.ChannelMeta != nil && info.ChannelSetting.CodexClientOnly {
+		for _, name := range defaultCodexClientOnlyPassthroughHeaders {
+			if value := strings.TrimSpace(c.Request.Header.Get(name)); value != "" {
+				headerOverride[name] = value
+			}
+		}
+	}
 
 	passAll := false
 	var passthroughRegex []*regexp.Regexp
