@@ -87,7 +87,9 @@ func TestCapacityCooldownAndRetryAfterParsing(t *testing.T) {
 
 		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "server_is_overloaded", Type: "service_unavailable_error"}, 0))
 		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "account_capacity_unavailable", Type: "openai_error"}, 0))
-		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "context_length_exceeded", Type: "invalid_request_error"}, 400))
+		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "concurrency_queue_timeout"}, 0))
+		assert.True(t, IsUpstreamOverload(types.OpenAIError{Message: "Timed out waiting for available concurrency in the gateway."}, 0))
+		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "context_length_exceeded", Message: "context too long"}, 400))
 	})
 }
 
