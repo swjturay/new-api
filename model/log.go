@@ -388,6 +388,8 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	err := createLog(log)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
+	} else {
+		RecordGatewayBillFingerprint(userId, params.ModelName, params.PromptTokens, params.CompletionTokens, createdAt)
 	}
 	if common.DataExportEnabled {
 		var cacheReadTokens, cacheCreationTokens int

@@ -73,6 +73,10 @@ var accessTokenExemptRoutes = []string{
 	// API key authentication (TokenAuthReadOnly).
 	"GET /api/usage/token/",
 	"GET /api/log/token",
+
+	// Cluster-internal OTel endpoints (shared internal secret auth).
+	"GET /api/internal/otel/resolve-token",
+	"POST /api/internal/otel/ingest",
 }
 
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside

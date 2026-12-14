@@ -452,5 +452,13 @@ func SetApiRouter(router *gin.Engine) {
 			deploymentsRoute.POST("/:id/extend", controller.ExtendDeployment)
 			deploymentsRoute.DELETE("/:id", controller.DeleteDeployment)
 		}
+
+		// Internal OTel ingestion (cluster-internal shared secret auth)
+		otelInternalRoute := apiRouter.Group("/internal/otel")
+		otelInternalRoute.Use(controller.OtelInternalAuthMiddleware())
+		{
+			otelInternalRoute.GET("/resolve-token", controller.ResolveOtelToken)
+			otelInternalRoute.POST("/ingest", controller.IngestOtelLogs)
+		}
 	}
 }
