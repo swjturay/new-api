@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   TerminalSquare,
   Timer,
+  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
@@ -46,6 +47,7 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
@@ -76,6 +78,7 @@ import { UptimePanel } from './uptime-panel'
 
 const SETUP_GUIDE_VISIBILITY_STORAGE_KEY =
   'dashboard_overview_setup_guide_expanded'
+const QUICKSTART_BANNER_DISMISSED_KEY = 'dashboard_quickstart_banner_dismissed'
 
 const SETUP_GUIDE_CODE_PATTERN = [
   'const request = await client.responses.create({',
@@ -95,6 +98,7 @@ type DashboardActionPath =
   | '/channels'
   | '/usage-logs'
   | '/pricing'
+  | '/quickstart'
 
 interface StartStep {
   title: string
@@ -493,6 +497,11 @@ export function OverviewDashboard() {
   const [manualSetupGuideExpanded, setManualSetupGuideExpanded] = useState<
     boolean | null
   >(() => getSavedSetupGuideExpanded())
+  const [quickstartBannerDismissed, setQuickstartBannerDismissed] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem(QUICKSTART_BANNER_DISMISSED_KEY) === '1'
+  )
   const [quickSetupOpen, setQuickSetupOpen] = useState(false)
 
   const requestCount = Number(user?.request_count ?? 0)
@@ -550,6 +559,14 @@ export function OverviewDashboard() {
 
   const quickActions = useMemo<QuickAction[]>(
     () => [
+      {
+        title: t('Quickstart'),
+        description: t(
+          'Download Agent clients and configure gateway in 3 steps'
+        ),
+        to: '/quickstart',
+        icon: Zap,
+      },
       {
         title: t('API Keys'),
         description: t('Create a key for your app or service'),
@@ -644,6 +661,18 @@ export function OverviewDashboard() {
     }
   }
 
+  const handleDismissQuickstartBanner = () => {
+    setQuickstartBannerDismissed(true)
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(QUICKSTART_BANNER_DISMISSED_KEY, '1')
+    }
+  }
+
+  const showQuickstartBanner =
+    setupStatusReady &&
+    !quickstartBannerDismissed &&
+    (!preferredKey || requestCount === 0)
+
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Overview')}</SectionPageLayout.Title>
@@ -664,6 +693,51 @@ export function OverviewDashboard() {
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='flex flex-col gap-4'>
+          {showQuickstartBanner && (
+            <div className='border-primary/30 bg-primary/5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border px-5 py-4 shadow-xs'>
+              <div className='flex items-start gap-3'>
+                <span className='bg-primary/15 text-primary flex size-9 shrink-0 items-center justify-center rounded-xl'>
+                  <Zap className='size-4' aria-hidden='true' />
+                </span>
+                <div className='space-y-0.5'>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <h3 className='text-foreground text-sm font-semibold'>
+                      {t('Haven’t made your first request? Connect an Agent in 3 steps')}
+                    </h3>
+                    <Badge variant='secondary' className='text-xs'>
+                      {t('Quickstart')}
+                    </Badge>
+                  </div>
+                  <p className='text-muted-foreground text-xs leading-relaxed'>
+                    {t(
+                      'Choose your favorite client (Codex / Claude Code / OpenCode / ZCode / WorkBuddy / DSH) to get official installation and one-click setup.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className='flex flex-wrap items-center gap-2'>
+                <Button size='sm' render={<Link to='/quickstart' />}>
+                  <span>{t('Open Quickstart')}</span>
+                  <ArrowRight className='size-3.5' />
+                </Button>
+                <Button
+                  variant='outline'
+                  size='sm'
+                  render={<Link to='/keys' />}
+                >
+                  <KeyRound className='size-3.5' />
+                  <span>{t('Create API Key')}</span>
+                </Button>
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  onClick={handleDismissQuickstartBanner}
+                >
+                  {t('Dismiss')}
+                </Button>
+              </div>
+            </div>
+          )}
           <div id={setupGuideId} hidden={!setupGuideExpanded}>
             {setupGuideExpanded && (
               <CardStaggerContainer className='grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]'>

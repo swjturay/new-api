@@ -22,11 +22,12 @@ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 export type ModuleAccess = { enabled: boolean; requireAuth: boolean }
 
-export type HeaderNavModule = 'rankings' | 'pricing'
+export type HeaderNavModule = 'quickstart' | 'rankings' | 'pricing'
 
 export type HeaderNavModules = {
   home: boolean
   console: boolean
+  quickstart: ModuleAccess
   pricing: ModuleAccess
   rankings: ModuleAccess
   docs: boolean
@@ -37,6 +38,7 @@ export type HeaderNavModules = {
 const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
   home: true,
   console: true,
+  quickstart: { enabled: true, requireAuth: true },
   pricing: { enabled: true, requireAuth: false },
   rankings: { enabled: true, requireAuth: false },
   docs: true,
@@ -44,6 +46,7 @@ const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
 }
 
 const DEFAULTS: Record<HeaderNavModule, ModuleAccess> = {
+  quickstart: DEFAULT_HEADER_NAV_MODULES.quickstart,
   pricing: DEFAULT_HEADER_NAV_MODULES.pricing,
   rankings: DEFAULT_HEADER_NAV_MODULES.rankings,
 }
@@ -51,6 +54,7 @@ const DEFAULTS: Record<HeaderNavModule, ModuleAccess> = {
 function cloneHeaderNavDefaults(): HeaderNavModules {
   return {
     ...DEFAULT_HEADER_NAV_MODULES,
+    quickstart: { ...DEFAULT_HEADER_NAV_MODULES.quickstart },
     pricing: { ...DEFAULT_HEADER_NAV_MODULES.pricing },
     rankings: { ...DEFAULT_HEADER_NAV_MODULES.rankings },
   }
@@ -112,6 +116,10 @@ export function parseHeaderNavModules(raw: unknown): HeaderNavModules {
   if (!parsed) return result
 
   Object.entries(parsed).forEach(([key, value]) => {
+    if (key === 'quickstart') {
+      result.quickstart = parseAccess(value, result.quickstart)
+      return
+    }
     if (key === 'pricing') {
       result.pricing = parseAccess(value, result.pricing)
       return

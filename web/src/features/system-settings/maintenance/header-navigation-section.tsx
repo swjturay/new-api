@@ -51,6 +51,8 @@ import {
 const headerNavSchema = z.object({
   home: z.boolean(),
   console: z.boolean(),
+  quickstartEnabled: z.boolean(),
+  quickstartRequireAuth: z.boolean(),
   pricingEnabled: z.boolean(),
   pricingRequireAuth: z.boolean(),
   rankingsEnabled: z.boolean(),
@@ -73,6 +75,14 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
     config.console === undefined
       ? HEADER_NAV_DEFAULT.console
       : Boolean(config.console),
+  quickstartEnabled:
+    config.quickstart?.enabled === undefined
+      ? HEADER_NAV_DEFAULT.quickstart.enabled
+      : Boolean(config.quickstart.enabled),
+  quickstartRequireAuth:
+    config.quickstart?.requireAuth === undefined
+      ? HEADER_NAV_DEFAULT.quickstart.requireAuth
+      : Boolean(config.quickstart.requireAuth),
   pricingEnabled:
     config.pricing?.enabled === undefined
       ? HEADER_NAV_DEFAULT.pricing.enabled
@@ -121,6 +131,11 @@ export function HeaderNavigationSection({
       console: values.console,
       docs: values.docs,
       about: values.about,
+      quickstart: {
+        ...(config.quickstart ?? HEADER_NAV_DEFAULT.quickstart),
+        enabled: values.quickstartEnabled,
+        requireAuth: values.quickstartRequireAuth,
+      },
       pricing: {
         ...(config.pricing ?? HEADER_NAV_DEFAULT.pricing),
         enabled: values.pricingEnabled,
@@ -178,12 +193,28 @@ export function HeaderNavigationSection({
   const accessModules: Array<{
     enabledKey: keyof HeaderNavFormValues
     requireAuthKey: keyof HeaderNavFormValues
-    requireAuthDependsOn: 'pricingEnabled' | 'rankingsEnabled'
+    requireAuthDependsOn:
+      | 'quickstartEnabled'
+      | 'pricingEnabled'
+      | 'rankingsEnabled'
     title: string
     description: string
     requireAuthTitle: string
     requireAuthDescription: string
   }> = [
+    {
+      enabledKey: 'quickstartEnabled',
+      requireAuthKey: 'quickstartRequireAuth',
+      requireAuthDependsOn: 'quickstartEnabled',
+      title: t('Quickstart'),
+      description: t(
+        'Agent client downloads, gateway setup, and onboarding guide.'
+      ),
+      requireAuthTitle: t('Require login to view quickstart'),
+      requireAuthDescription: t(
+        'Visitors must authenticate before accessing the quickstart page.'
+      ),
+    },
     {
       enabledKey: 'pricingEnabled',
       requireAuthKey: 'pricingRequireAuth',

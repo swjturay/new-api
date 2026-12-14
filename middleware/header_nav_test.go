@@ -263,3 +263,21 @@ func TestHeaderNavPublicRouteRejectsExpiredInternalAccessToken(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, response.Code)
 	require.Contains(t, response.Body.String(), "AUTH_TOKEN_EXPIRED")
 }
+
+func TestHeaderNavModuleAuthQuickstartDefaultsToRequireAuth(t *testing.T) {
+	withHeaderNavModules(t, "")
+
+	unauthRecorder := performHeaderNavRequest(t, HeaderNavModuleAuth("quickstart"), false)
+	require.Equal(t, http.StatusUnauthorized, unauthRecorder.Code)
+
+	authRecorder := performHeaderNavRequest(t, HeaderNavModuleAuth("quickstart"), true)
+	require.Equal(t, http.StatusOK, authRecorder.Code)
+}
+
+func TestHeaderNavModuleAuthRejectsDisabledQuickstart(t *testing.T) {
+	raw := `{"quickstart":{"enabled":false,"requireAuth":true}}`
+	withHeaderNavModules(t, raw)
+
+	recorder := performHeaderNavRequest(t, HeaderNavModuleAuth("quickstart"), true)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+}

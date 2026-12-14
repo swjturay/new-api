@@ -72,6 +72,13 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Console'), href: '/dashboard' })
   }
 
+  // Quickstart
+  const quickstart = modules?.quickstart
+  if (quickstart && typeof quickstart === 'object' && quickstart.enabled) {
+    const requiresAuth = quickstart.requireAuth && !isAuthed
+    links.push({ title: t('Quickstart'), href: '/quickstart', requiresAuth })
+  }
+
   // Pricing
   const pricing = modules?.pricing
   if (pricing && typeof pricing === 'object' && pricing.enabled) {

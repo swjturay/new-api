@@ -17,7 +17,7 @@ type headerNavAccess struct {
 func getHeaderNavAccess(module string) headerNavAccess {
 	fallback := headerNavAccess{
 		Enabled:     true,
-		RequireAuth: false,
+		RequireAuth: module == "quickstart",
 	}
 
 	common.OptionMapRWMutex.RLock()
