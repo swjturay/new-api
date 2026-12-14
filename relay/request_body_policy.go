@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -256,6 +258,10 @@ func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common
 				needsBody = true
 			}
 		}
+		stripEncrypted := info.RelayFormat == types.RelayFormatOpenAIResponses && shouldStripResponsesEncryptedContent(c)
+		if stripEncrypted {
+			needsBody = true
+		}
 		if needsBody && err == nil {
 			var original []byte
 			original, err = storage.Bytes()
@@ -269,7 +275,11 @@ func passThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common
 			if err == nil && saltedSessionID != "" && saltBodyKey {
 				data, err = ojson.SetBytes(data, "prompt_cache_key", saltedSessionID)
 			}
-			if !mapped && !forceStore && !checkEffort && !(saltedSessionID != "" && saltBodyKey) && len(data) == len(original) {
+			stripped := false
+			if err == nil && stripEncrypted {
+				data, stripped, err = stripResponsesEncryptedContent(c, data)
+			}
+			if !mapped && !forceStore && !checkEffort && !(saltedSessionID != "" && saltBodyKey) && !stripped && len(data) == len(original) {
 				data = nil
 			}
 		}
@@ -412,4 +422,83 @@ func applyOpenAISessionOverloadSalting(c *gin.Context, info *relaycommon.RelayIn
 		return data, nil
 	}
 	return ojson.SetBytes(data, "prompt_cache_key", effective)
+}
+
+func shouldStripResponsesEncryptedContent(c *gin.Context) bool {
+	return c != nil &&
+		common.GetContextKeyBool(c, constant.ContextKeyStripEncryptedContent) &&
+		!common.GetContextKeyBool(c, constant.ContextKeyEncryptedContentFallback)
+}
+
+func isStrippableReasoningInputItem(item []byte) bool {
+	if !strings.EqualFold(strings.TrimSpace(ojson.GetBytes(item, "type").String()), "reasoning") {
+		return false
+	}
+	if enc := ojson.GetBytes(item, "encrypted_content"); enc.Exists() && enc.Type != ojson.Null && strings.TrimSpace(enc.String()) != "" {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(ojson.GetBytes(item, "id").String()), "rs_")
+}
+
+func HasStrippableResponsesEncryptedContent(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil || storage == nil {
+		return false
+	}
+	data, err := storage.Bytes()
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	input := ojson.GetBytes(data, "input")
+	if !input.IsArray() {
+		return false
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal([]byte(input.Raw), &items); err != nil {
+		return false
+	}
+	for _, item := range items {
+		if isStrippableReasoningInputItem(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripResponsesEncryptedContent(c *gin.Context, data []byte) ([]byte, bool, error) {
+	input := ojson.GetBytes(data, "input")
+	if !input.IsArray() {
+		return data, false, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal([]byte(input.Raw), &items); err != nil {
+		return data, false, nil
+	}
+	kept := make([]json.RawMessage, 0, len(items))
+	removed := 0
+	for _, item := range items {
+		if isStrippableReasoningInputItem(item) {
+			removed++
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if removed == 0 {
+		return data, false, nil
+	}
+	filtered, err := json.Marshal(kept)
+	if err != nil {
+		return data, false, err
+	}
+	patched, err := ojson.SetRawBytes(data, "input", filtered)
+	if err != nil {
+		return data, false, err
+	}
+	if c != nil {
+		logger.LogWarn(c, common.LogText("stripped %d reasoning item(s) with encrypted_content from responses input for retry", removed))
+	}
+	return patched, true, nil
 }

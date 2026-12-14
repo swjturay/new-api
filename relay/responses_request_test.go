@@ -323,3 +323,75 @@ func TestPassThroughMultipartStripsTierPreservingFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte{0, 255, 1}, data)
 }
+
+func TestStripResponsesEncryptedContent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	rawWithReasoning := `{
+		"model": "gpt-6-sol",
+		"stream": true,
+		"prompt_cache_key": "sess-123",
+		"input": [
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+			{"type": "reasoning", "id": "rs_00e630d480", "summary": [{"type": "summary_text", "text": "thought"}], "encrypted_content": "gAAAAAB_foreign_blob"},
+			{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "exec_command", "arguments": "{}"},
+			{"type": "function_call_output", "call_id": "call_1", "output": "ok"},
+			{"type": "reasoning", "id": "rs_bare_without_enc", "summary": []},
+			{"type": "compaction", "id": "cmp_1", "encrypted_content": "gAAAA_compaction_keep"},
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "continue"}]}
+		]
+	}`
+
+	t.Run("passthrough strips reasoning encrypted_content only when strip flag is active without fallback", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(rawWithReasoning))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		assert.True(t, HasStrippableResponsesEncryptedContent(c))
+
+		storage, err := common.GetBodyStorage(c)
+		require.NoError(t, err)
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatOpenAIResponses,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true},
+			},
+		}
+
+		// Strip retry active (same channel): drops both rs_ reasoning items, preserves message/function_call/compaction.
+		common.SetContextKey(c, constant.ContextKeyStripEncryptedContent, true)
+		body, closer, apiErr := passThroughBody(c, info, storage)
+		require.Nil(t, apiErr)
+		wire, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		assert.Equal(t, "sess-123", gjson.GetBytes(wire, "prompt_cache_key").String())
+		assert.Equal(t, int64(5), gjson.GetBytes(wire, "input.#").Int())
+		assert.Equal(t, "message", gjson.GetBytes(wire, "input.0.type").String())
+		assert.Equal(t, "function_call", gjson.GetBytes(wire, "input.1.type").String())
+		assert.Equal(t, "function_call_output", gjson.GetBytes(wire, "input.2.type").String())
+		assert.Equal(t, "compaction", gjson.GetBytes(wire, "input.3.type").String())
+		assert.Equal(t, "message", gjson.GetBytes(wire, "input.4.type").String())
+
+		// Fallback active (alternate channel): preserves untouched original body so alternate provider can verify compaction/reasoning.
+		common.SetContextKey(c, constant.ContextKeyEncryptedContentFallback, true)
+		body2, closer2, apiErr := passThroughBody(c, info, storage)
+		require.Nil(t, apiErr)
+		wire2, err := io.ReadAll(body2)
+		require.NoError(t, err)
+		require.NoError(t, closer2.Close())
+		assert.Equal(t, int64(7), gjson.GetBytes(wire2, "input.#").Int())
+		assert.Equal(t, "reasoning", gjson.GetBytes(wire2, "input.1.type").String())
+	})
+
+	t.Run("HasStrippableResponsesEncryptedContent is false when only compaction exists", func(t *testing.T) {
+		rawCompactionOnly := `{"model":"gpt-6-sol","input":[{"type":"compaction","id":"cmp_1","encrypted_content":"gAAAA"},{"type":"message","role":"user","content":"hi"}]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(rawCompactionOnly))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		assert.False(t, HasStrippableResponsesEncryptedContent(c))
+	})
+}

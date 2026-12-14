@@ -111,6 +111,12 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if err != nil {
 		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 	}
+	if shouldStripResponsesEncryptedContent(c) {
+		jsonData, _, err = stripResponsesEncryptedContent(c, jsonData)
+		if err != nil {
+			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+		}
+	}
 	if apiErr = requestplugin.Egress(c, info, jsonData); apiErr != nil {
 		return nil, nil, nil, apiErr
 	}

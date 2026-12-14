@@ -141,3 +141,41 @@ func TestSkipOverloadCooldownSetting(t *testing.T) {
 		assert.True(t, IsChannelCoolingDown(chID), "account_capacity_unavailable must still trigger cooldown")
 	})
 }
+
+func TestInvalidEncryptedContentDetectionAndRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	upstream := types.OpenAIError{
+		Type:    "invalid_request_error",
+		Code:    "invalid_encrypted_content",
+		Message: "The encrypted content for item rs_00e630d480f8a4dd016b1f9487772baea9d9a7891a2d80d7e0 could not be verified. Reason: reasoning hydration failed: Encrypted content item_id did not match the target item id.",
+	}
+	assert.True(t, IsInvalidEncryptedContent(upstream))
+	assert.True(t, IsInvalidEncryptedContent(types.OpenAIError{Message: "The encrypted content for item rs_123 could not be verified."}))
+	assert.False(t, IsInvalidEncryptedContent(types.OpenAIError{Code: "context_length_exceeded", Message: "context too long"}))
+
+	apiErr := PreOutputInvalidEncryptedContent(upstream)
+	assert.True(t, IsInvalidEncryptedContentError(apiErr))
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.False(t, ShouldTransientCooldown(apiErr))
+	assert.False(t, ShouldDisableChannel(apiErr))
+
+	// 1st attempt: triggers strip_invalid_encrypted_content retry on the same channel.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	assert.Equal(t, PolicyDecision{Action: "retry", Reason: "strip_invalid_encrypted_content", Source: "routing"}, DecideRelayRetry(c, apiErr, 0))
+
+	// 2nd attempt (after stripping): allows 1 alternate-channel fallback.
+	common.SetContextKey(c, constant.ContextKeyStripEncryptedContent, true)
+	assert.Equal(t, PolicyDecision{Action: "retry", Reason: "encrypted_content_fallback", Source: "routing"}, DecideRelayRetry(c, apiErr, 0))
+
+	// 3rd attempt (after fallback): stops cleanly.
+	common.SetContextKey(c, constant.ContextKeyEncryptedContentFallback, true)
+	assert.Equal(t, PolicyDecision{Action: "stop", Reason: "invalid_encrypted_content_exhausted", Source: "routing"}, DecideRelayRetry(c, apiErr, 0))
+
+	// Guard: stateful continuation (previous_response_id) must not retry.
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c2.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.SetContextKey(c2, constant.ContextKeyPreviousResponseID, "resp_123")
+	assert.Equal(t, PolicyDecision{Action: "stop", Reason: "responses_continuation", Source: "routing"}, DecideRelayRetry(c2, apiErr, 1))
+}

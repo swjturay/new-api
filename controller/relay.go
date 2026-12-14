@@ -282,6 +282,44 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			continue
 		}
+		if service.IsInvalidEncryptedContentError(newAPIError) {
+			if decision.Reason == "strip_invalid_encrypted_content" {
+				common.SetContextKey(c, constant.ContextKeyStripEncryptedContent, true)
+				if relay.HasStrippableResponsesEncryptedContent(c) {
+					// Reuse the same healthy channel with stale reasoning
+					// encrypted_content items stripped from input.
+					relayInfo.ChannelMeta = nil
+					continue
+				}
+				// Nothing strippable in input (e.g. encrypted compaction item);
+				// fall back to an alternate channel once if policy permits.
+				if !common.GetContextKeyBool(c, constant.ContextKeyEncryptedContentFallback) &&
+					!service.ShouldSkipRetryAfterChannelAffinityFailure(c) &&
+					!service.GetChannelConstraints(c).SuppressesRetry() {
+					common.SetContextKey(c, constant.ContextKeyEncryptedContentFallback, true)
+					retryParam.ExcludeChannelIDs = attempted
+					if retryParam.TokenGroup == "auto" {
+						groups := service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+						if index := slices.Index(groups, service.RequestPolicy(c).SelectedGroup); index >= 0 {
+							common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, index)
+						}
+					}
+					continue
+				}
+				break
+			}
+			if decision.Reason == "encrypted_content_fallback" {
+				common.SetContextKey(c, constant.ContextKeyEncryptedContentFallback, true)
+				retryParam.ExcludeChannelIDs = attempted
+				if retryParam.TokenGroup == "auto" {
+					groups := service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+					if index := slices.Index(groups, service.RequestPolicy(c).SelectedGroup); index >= 0 {
+						common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, index)
+					}
+				}
+				continue
+			}
+		}
 		if service.IsAccountCapacityUnavailable(newAPIError) || newAPIError.StatusCode == http.StatusTooManyRequests {
 			retryParam.ExcludeChannelIDs = attempted
 			if retryParam.TokenGroup == "auto" {

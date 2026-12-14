@@ -85,8 +85,10 @@ const (
 	ContextKeyResponsesBoundKey     ContextKey = "responses_bound_key"
 	ContextKeyPreviousResponseID    ContextKey = "previous_response_id"
 	ContextKeyResponsesBoundChannel ContextKey = "responses_bound_channel"
-	ContextKeyPreOutputSwitches     ContextKey = "pre_output_switches"
-	ContextKeyOpenAISessionTenant   ContextKey = "openai_session_tenant"
+	ContextKeyPreOutputSwitches          ContextKey = "pre_output_switches"
+	ContextKeyStripEncryptedContent      ContextKey = "strip_encrypted_content"
+	ContextKeyEncryptedContentFallback   ContextKey = "encrypted_content_fallback"
+	ContextKeyOpenAISessionTenant        ContextKey = "openai_session_tenant"
 	ContextKeyOpenAISessionSeed     ContextKey = "openai_session_seed"
 	ContextKeyOpenAISessionSalted   ContextKey = "openai_session_salted"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the

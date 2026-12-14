@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 const (
 	ErrorCodePreOutputOverload          types.ErrorCode = "pre_output_overload"
 	ErrorCodeAccountCapacityUnavailable types.ErrorCode = "account_capacity_unavailable"
+	ErrorCodeInvalidEncryptedContent    types.ErrorCode = "invalid_encrypted_content"
 	MaxPreOutputSwitches                                = 4
 	DefaultOverloadCooldown                             = 20 * time.Second
 	DefaultCapacityCooldown                             = 15 * time.Second
@@ -153,4 +155,42 @@ func PreOutputOverload(c *gin.Context, message string) *types.NewAPIError {
 		message = i18n.T(c, i18n.MsgRelayUpstreamOverloaded)
 	}
 	return types.NewOpenAIError(errors.New(message), ErrorCodePreOutputOverload, http.StatusServiceUnavailable)
+}
+
+func IsInvalidEncryptedContent(upstream types.OpenAIError) bool {
+	code, _ := upstream.Code.(string)
+	if strings.EqualFold(strings.TrimSpace(code), string(ErrorCodeInvalidEncryptedContent)) {
+		return true
+	}
+	msg := strings.ToLower(upstream.Message)
+	return strings.Contains(msg, "encrypted content") &&
+		(strings.Contains(msg, "could not be verified") ||
+			strings.Contains(msg, "invalid_encrypted_content") ||
+			strings.Contains(msg, "reasoning hydration failed"))
+}
+
+func IsInvalidEncryptedContentError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(string(err.GetErrorCode())), string(ErrorCodeInvalidEncryptedContent)) {
+		return true
+	}
+	if upstream, ok := err.RelayError.(types.OpenAIError); ok && IsInvalidEncryptedContent(upstream) {
+		return true
+	}
+	return false
+}
+
+func PreOutputInvalidEncryptedContent(upstream types.OpenAIError) *types.NewAPIError {
+	if strings.TrimSpace(upstream.Type) == "" {
+		upstream.Type = "invalid_request_error"
+	}
+	if upstream.Code == nil || strings.TrimSpace(fmt.Sprint(upstream.Code)) == "" {
+		upstream.Code = string(ErrorCodeInvalidEncryptedContent)
+	}
+	if strings.TrimSpace(upstream.Message) == "" {
+		upstream.Message = "The encrypted content could not be verified."
+	}
+	return types.WithOpenAIError(upstream, http.StatusBadRequest)
 }

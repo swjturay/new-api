@@ -41,6 +41,23 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 			return PolicyDecision{Action: "retry", Reason: "pre_output_overload", Source: "routing"}
 		}
 	}
+	if IsInvalidEncryptedContentError(err) {
+		if c.Writer.Written() || c.Request.Context().Err() != nil {
+			return PolicyDecision{Action: "stop", Reason: "response_started_or_client_gone", Source: "system"}
+		}
+		if common.GetContextKeyString(c, constant.ContextKeyPreviousResponseID) != "" || common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) != 0 {
+			return PolicyDecision{Action: "stop", Reason: "responses_continuation", Source: "routing"}
+		}
+		if !common.GetContextKeyBool(c, constant.ContextKeyStripEncryptedContent) {
+			return PolicyDecision{Action: "retry", Reason: "strip_invalid_encrypted_content", Source: "routing"}
+		}
+		if !common.GetContextKeyBool(c, constant.ContextKeyEncryptedContentFallback) &&
+			!ShouldSkipRetryAfterChannelAffinityFailure(c) &&
+			!GetChannelConstraints(c).SuppressesRetry() {
+			return PolicyDecision{Action: "retry", Reason: "encrypted_content_fallback", Source: "routing"}
+		}
+		return PolicyDecision{Action: "stop", Reason: "invalid_encrypted_content_exhausted", Source: "routing"}
+	}
 	if common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) > 0 {
 		return PolicyDecision{Action: "stop", Reason: "responses_continuation", Source: "routing"}
 	}

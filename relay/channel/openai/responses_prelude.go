@@ -61,6 +61,8 @@ func scanResponses(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 				upstream := parseResponsesEventError(data)
 				if service.IsUpstreamOverload(upstream, 0) {
 					failure = service.PreOutputOverload(c, upstream.Message)
+				} else if service.IsInvalidEncryptedContent(upstream) {
+					failure = service.PreOutputInvalidEncryptedContent(upstream)
 				} else if mode != directResponsesSSE {
 					failure = responsesEventError(c, upstream)
 				}
