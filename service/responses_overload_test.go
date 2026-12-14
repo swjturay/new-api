@@ -5,11 +5,17 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,5 +88,56 @@ func TestCapacityCooldownAndRetryAfterParsing(t *testing.T) {
 		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "server_is_overloaded", Type: "service_unavailable_error"}, 0))
 		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "account_capacity_unavailable", Type: "openai_error"}, 0))
 		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "context_length_exceeded", Type: "invalid_request_error"}, 400))
+	})
+}
+
+func TestSkipOverloadCooldownSetting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("skip_overload_cooldown suppresses global cooldown on pre_output_overload", func(t *testing.T) {
+		const chID = 998881
+		channelCooldowns.Delete(chID)
+		t.Cleanup(func() { channelCooldowns.Delete(chID) })
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, relaykitdto.ChannelSettings{SkipOverloadCooldown: true})
+
+		err := PreOutputOverload(c, "Our servers are currently overloaded.")
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelSetting: relaykitdto.ChannelSettings{SkipOverloadCooldown: true}}}
+		ProcessChannelError(c, types.ChannelError{ChannelId: chID}, err, info)
+		assert.False(t, IsChannelCoolingDown(chID), "skip_overload_cooldown must not cool down the channel globally")
+
+		RecordPolicyFailure(c, chID, err, PolicyDecision{Action: "retry", Reason: "pre_output_overload", Source: "routing"})
+		events := RequestPolicy(c).Events()
+		require.NotEmpty(t, events)
+		assert.Equal(t, "unchanged", events[len(events)-1].Health)
+	})
+
+	t.Run("default channel still sets global cooldown on pre_output_overload", func(t *testing.T) {
+		const chID = 998882
+		channelCooldowns.Delete(chID)
+		t.Cleanup(func() { channelCooldowns.Delete(chID) })
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		err := PreOutputOverload(c, "Our servers are currently overloaded.")
+		ProcessChannelError(c, types.ChannelError{ChannelId: chID}, err, nil)
+		assert.True(t, IsChannelCoolingDown(chID))
+
+		RecordPolicyFailure(c, chID, err, PolicyDecision{Action: "retry", Reason: "pre_output_overload", Source: "routing"})
+		events := RequestPolicy(c).Events()
+		require.NotEmpty(t, events)
+		assert.Equal(t, "transient_cooldown", events[len(events)-1].Health)
+	})
+
+	t.Run("skip_overload_cooldown still cools down on account_capacity_unavailable", func(t *testing.T) {
+		const chID = 998883
+		channelCooldowns.Delete(chID)
+		t.Cleanup(func() { channelCooldowns.Delete(chID) })
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, relaykitdto.ChannelSettings{SkipOverloadCooldown: true})
+		err := types.NewOpenAIError(errors.New("No eligible account"), ErrorCodeAccountCapacityUnavailable, http.StatusServiceUnavailable)
+		ProcessChannelError(c, types.ChannelError{ChannelId: chID}, err, nil)
+		assert.True(t, IsChannelCoolingDown(chID), "account_capacity_unavailable must still trigger cooldown")
 	})
 }

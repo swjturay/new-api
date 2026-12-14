@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
@@ -99,6 +100,9 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		if filter.RequestPath == "" {
 			return true
 		}
+		if isAlphaSearchPath(filter.RequestPath) && !channelSupportsAlphaSearch(ch, filter.RequestPath, modelName) {
+			return false
+		}
 		if !constant.IsAdvancedCustomChannel(ch.Type) {
 			return true
 		}
@@ -165,4 +169,25 @@ func providerChannelServes(ch *Channel, requestPath, modelName string) bool {
 	}
 	_, ok = plugin.Meta.ChannelRelayRoute(ch.GetOtherSettings().PluginRoutes, requestPath, modelName)
 	return ok
+}
+
+func isAlphaSearchPath(path string) bool {
+	trimmed := strings.TrimRight(path, "/")
+	return trimmed == "/v1/alpha/search" ||
+		trimmed == "/alpha/search" ||
+		trimmed == "/backend-api/codex/alpha/search"
+}
+
+func channelSupportsAlphaSearch(ch *Channel, requestPath, modelName string) bool {
+	switch ch.Type {
+	case constant.ChannelTypeSub2API,
+		constant.ChannelTypeNewAPI,
+		constant.ChannelTypeCodex,
+		constant.ChannelTypeAdvancedCustom:
+		return true
+	case constant.ChannelTypeTaskPlugin:
+		return providerChannelServes(ch, requestPath, modelName)
+	default:
+		return false
+	}
 }

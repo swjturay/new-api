@@ -22,6 +22,11 @@ type ChannelSettings struct {
 	ResponsesWebSocketEnabled    bool   `json:"responses_websocket_enabled,omitempty"`
 	CodexClientOnly              bool   `json:"codex_client_only,omitempty"`
 	ResponsesPreflightValidation bool   `json:"responses_preflight_validation,omitempty"`
+	// SkipOverloadCooldown prevents pre_output_overload failures on this channel
+	// from triggering a channel-wide transient cooldown. Single-request retries
+	// still exclude this channel via ExcludeChannelIDs, and account-capacity
+	// unavailable errors still trigger cooldown.
+	SkipOverloadCooldown         bool   `json:"skip_overload_cooldown,omitempty"`
 	SystemPrompt              string `json:"system_prompt,omitempty"`
 	SystemPromptOverride      bool   `json:"system_prompt_override,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)

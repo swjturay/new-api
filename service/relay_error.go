@@ -93,7 +93,9 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		RecordSessionOverloadFailure(c)
 	}
 	if err.GetErrorCode() == ErrorCodePreOutputOverload {
-		SetChannelCooldown(channelError.ChannelId, DefaultOverloadCooldown)
+		if !ChannelSkipsOverloadCooldown(c, relayInfo) {
+			SetChannelCooldown(channelError.ChannelId, DefaultOverloadCooldown)
+		}
 	} else {
 		if IsAccountCapacityUnavailable(err) {
 			SetChannelCooldown(channelError.ChannelId, CapacityCooldownDuration(err))

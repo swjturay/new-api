@@ -138,7 +138,7 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	}
 	state.AddEvent(event)
 	event.Decision, event.Health = decision, "unchanged"
-	if ShouldTransientCooldown(err) {
+	if ShouldTransientCooldown(err) && !(err.GetErrorCode() == ErrorCodePreOutputOverload && ChannelSkipsOverloadCooldown(c, nil)) {
 		event.Health = "transient_cooldown"
 	} else if c.GetBool("auto_ban") && ShouldDisableChannel(err) {
 		event.Health = "channel_disable_requested"

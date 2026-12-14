@@ -6,7 +6,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/hot"
@@ -111,6 +115,18 @@ func ShouldTransientCooldown(err *types.NewAPIError) bool {
 		return false
 	}
 	return err.GetErrorCode() == ErrorCodePreOutputOverload || IsAccountCapacityUnavailable(err)
+}
+
+func ChannelSkipsOverloadCooldown(c *gin.Context, relayInfo *relaycommon.RelayInfo) bool {
+	if relayInfo != nil && relayInfo.ChannelSetting.SkipOverloadCooldown {
+		return true
+	}
+	if c != nil {
+		if setting, ok := common.GetContextKeyType[relaykitdto.ChannelSettings](c, constant.ContextKeyChannelSetting); ok && setting.SkipOverloadCooldown {
+			return true
+		}
+	}
+	return false
 }
 
 func IsUpstreamOverload(upstream types.OpenAIError, status int) bool {

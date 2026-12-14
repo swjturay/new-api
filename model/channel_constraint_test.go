@@ -253,3 +253,42 @@ func TestTaskPluginChannelResponsesWebSocket(t *testing.T) {
 	ok, _ = ChannelSatisfiesFilters(channel("ws-missing", true), "m1", filters)
 	assert.False(t, ok)
 }
+
+func TestAlphaSearchRequestPathFilter(t *testing.T) {
+	openaiCh := &Channel{Id: 101, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled}
+	sub2apiCh := &Channel{Id: 102, Type: constant.ChannelTypeSub2API, Status: common.ChannelStatusEnabled}
+	codexCh := &Channel{Id: 103, Type: constant.ChannelTypeCodex, Status: common.ChannelStatusEnabled}
+	newapiCh := &Channel{Id: 104, Type: constant.ChannelTypeNewAPI, Status: common.ChannelStatusEnabled}
+	advMatch := &Channel{Id: 105, Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled}
+	advMatch.SetOtherSettings(kitdto.ChannelOtherSettings{
+		AdvancedCustom: &kitdto.AdvancedCustomConfig{
+			Routes: []kitdto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/alpha/search",
+				Models:       []string{"gpt-6.3-astra"},
+			}},
+		},
+	})
+	advNoMatch := &Channel{Id: 106, Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled}
+
+	for _, path := range []string{"/v1/alpha/search", "/alpha/search", "/backend-api/codex/alpha/search", "/v1/alpha/search/"} {
+		filters := []dto.ChannelFilter{{Kind: dto.FilterRequestPath, RequestPath: path}}
+		ok, kind := ChannelSatisfiesFilters(openaiCh, "gpt-6.3-astra", filters)
+		assert.False(t, ok, "type-1 OpenAI relay must be filtered out for %s", path)
+		assert.Equal(t, dto.FilterRequestPath, kind)
+
+		ok, _ = ChannelSatisfiesFilters(sub2apiCh, "gpt-6.3-astra", filters)
+		assert.True(t, ok, "Sub2API/CPR must pass for %s", path)
+		ok, _ = ChannelSatisfiesFilters(codexCh, "gpt-6.3-astra", filters)
+		assert.True(t, ok, "Codex must pass for %s", path)
+		ok, _ = ChannelSatisfiesFilters(newapiCh, "gpt-6.3-astra", filters)
+		assert.True(t, ok, "NewAPI must pass for %s", path)
+		ok, _ = ChannelSatisfiesFilters(advNoMatch, "gpt-6.3-astra", filters)
+		assert.False(t, ok, "AdvancedCustom without route must fail for %s", path)
+	}
+
+	ok, _ := ChannelSatisfiesFilters(advMatch, "gpt-6.3-astra", []dto.ChannelFilter{{Kind: dto.FilterRequestPath, RequestPath: "/v1/alpha/search"}})
+	assert.True(t, ok)
+	// Ordinary /v1/responses must still allow type-1 OpenAI relay
+	ok, _ = ChannelSatisfiesFilters(openaiCh, "gpt-6.3-astra", []dto.ChannelFilter{{Kind: dto.FilterRequestPath, RequestPath: "/v1/responses"}})
+	assert.True(t, ok)
+}
