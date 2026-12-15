@@ -50,7 +50,7 @@ describe('TelemetryOnlySection', () => {
     render(<TelemetryOnlySection {...baseProps} />)
 
     const agyButton = screen.getByRole('button', {
-      name: /Antigravity \(App \/ CLI \/ IDE\)/i,
+      name: /Antigravity \(App \/ CLI \/ IDE \/ ACP\)/i,
     })
     const codexButton = screen.getByRole('button', {
       name: /Codex \(Personal Account\)/i,

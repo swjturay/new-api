@@ -1,6 +1,6 @@
 # AIGW one-click setup
 
-Version 2026.12.15.4. Use your gateway’s HTTPS URL as the endpoint. The launchers use Python 3.8 or newer and can download a checksum-verified portable interpreter if needed (trying domestic mirrors first and falling back to official upstream releases: Huawei Cloud → npmmirror → python.org on Windows; npmmirror → NJU mirror → GitHub on macOS/Linux). For Python versions without `tomllib`, they also download the checksum-pinned `tomli` wheel. No pip installation is required.
+Version 2026.12.15.5. Use your gateway’s HTTPS URL as the endpoint. The launchers use Python 3.8 or newer and can download a checksum-verified portable interpreter if needed (trying domestic mirrors first and falling back to official upstream releases: Huawei Cloud → npmmirror → python.org on Windows; npmmirror → NJU mirror → GitHub on macOS/Linux). For Python versions without `tomllib`, they also download the checksum-pinned `tomli` wheel. No pip installation is required.
 
 ## Run setup
 
@@ -34,15 +34,15 @@ AIGW_SETUP_AGENT=opencode python3 aigw-setup.py --models gpt-6.2-sol,claude-sonn
 | `codex` (default) | Updates `~/.codex/config.toml` for Codex CLI, App and IDE plugins. Uses Responses over HTTP SSE and chooses a model from the gateway’s list. `--auth-mode legacy` also updates `~/.codex/auth.json` and selects file-based credential storage. |
 | `claude` | Updates the gateway environment settings in `~/.claude/settings.json` and preserves other settings. |
 | `opencode` | Updates `~/.config/opencode/opencode.json` with gateway providers grouped by model family. Use `--models CSV` when the gateway model list is unavailable. |
-| `antigravity-otel` | Telemetry-only (does not alter Antigravity model routing). Installs the local Stop-hook plugin under `~/.gemini/config/plugins/ai-gateway-telemetry/` and writes `~/.aigw/telemetry.json` to report token metadata to `<root>/otel/v1/logs`. Supports `--disable`. |
-| `codex-otel` | Telemetry-only (preserves existing `model_provider`, `model`, and `auth.json`). Merges only `[otel]` and `[otel.exporter.otlp-http]` into `~/.codex/config.toml` with `log_user_prompt = false`. Supports `--disable`. |
+| `antigravity-otel` | Telemetry-only (does not alter Antigravity model routing). Installs the local Stop-hook plugin under `~/.gemini/config/plugins/ai-gateway-telemetry/` (and syncs `plugin.json`/`hooks.json` into any discovered T3 Code Antigravity ACP provider profiles under `~/.t3/userdata/providers/antigravity/*/config/plugins/`) and writes `~/.aigw/telemetry.json` to report token metadata to `<root>/otel/v1/logs`. Supports `--disable`. |
+| `codex-otel` | Telemetry-only (preserves existing `model_provider`, `model`, and `auth.json`). Merges only `[otel]` and `[otel.exporter.otlp-http]` into `~/.codex/config.toml` (or `$CODEX_HOME/config.toml` when `CODEX_HOME` is set) with `log_user_prompt = false`. Supports `--disable`. |
 
 ## Preview, verify, disable and restore
 
 - `--list-agents` prints supported agent IDs.
 - `--agent AGENT_ID` overrides `AIGW_SETUP_AGENT` (useful with `--disable`, where no API key is required).
 - `--disable` disables telemetry-only configuration for `antigravity-otel` (removes plugin & `~/.aigw/telemetry.json`) or `codex-otel` (backs up `~/.codex/config.toml` and removes only `[otel]`). Supports `--dry-run` and `--yes`.
-- `--backfill` scans and uploads all local historical usage records (including archived conversations) for `antigravity-otel` (`~/.gemini/antigravity{,-cli,-ide}/brain/*/.system_generated/logs/transcript.jsonl`, covering App, CLI `agy`, and IDE) or `codex-otel` (`~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl`). Reuses locally configured credentials without requiring an API key on the command line, updates local cursors, and supports `--dry-run` and `--yes`.
+- `--backfill` scans and uploads all local historical usage records (including archived conversations) for `antigravity-otel` (`~/.gemini/antigravity{,-cli,-ide,-acp}/brain/*/.system_generated/logs/transcript.jsonl` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/*/.system_generated/logs/transcript.jsonl`, covering App, CLI `agy`, IDE, ACP, and T3 Code ACP) or `codex-otel` (`$CODEX_HOME` or `~/.codex` `sessions/**/*.jsonl` and `archived_sessions/**/*.jsonl`). Reuses locally configured credentials without requiring an API key on the command line, updates local cursors, and supports `--dry-run` and `--yes`.
 - `--dry-run` validates the candidate and lists affected files. It skips writes and post-write checks. Model discovery can still run for Codex and OpenCode.
 - `--yes` skips confirmation before updating existing files.
 - `--list-backups` lists backups under the config root. `--restore BACKUP_FILE` validates and restores a backup, saving a separate backup of the current file first.

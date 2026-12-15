@@ -39,7 +39,11 @@ class SetupTests(unittest.TestCase):
         self.auth = self.codex.with_name("auth.json")
         self.claude = self.home / ".claude" / "settings.json"
         self.opencode = self.home / ".config" / "opencode" / "opencode.json"
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("AIGW_SETUP_")}
+        self.env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("AIGW_SETUP_") and key not in {"CODEX_HOME", "T3CODE_HOME", "T3_STATE_DIR"}
+        }
         self.env.update(
             AIGW_SETUP_CONFIG_DIR=str(self.home),
             AIGW_SETUP_ENDPOINT="http://127.0.0.1:1/v1/",
@@ -1111,6 +1115,184 @@ class SetupTests(unittest.TestCase):
             }
             self.assertEqual(attrs["antigravity.surface"], "cli")
             self.assertEqual(attrs["antigravity.root_conversation_id"], "conv-cli-root")
+
+    def test_antigravity_otel_acp_and_t3_code_surfaces_hook_backfill_and_disable(self):
+        with self.otel_server(status=200) as (root, seen):
+            # Seed two T3 Code Antigravity ACP provider profiles and one standard ACP transcript.
+            t3_p1 = self.home / ".t3" / "userdata" / "providers" / "antigravity" / "hash-instance-a"
+            t3_p2 = self.home / ".t3" / "userdata" / "providers" / "antigravity" / "hash-instance-b"
+            t3_tp = t3_p1 / "antigravity-acp" / "brain" / "conv-t3-1" / ".system_generated" / "logs" / "transcript.jsonl"
+            t3_tp.parent.mkdir(parents=True, exist_ok=True)
+            t3_tp.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": 3,
+                    "model": "gemini-4-neon-high",
+                    "created_at": "2026-12-15T10:00:00Z",
+                    "input_tokens": 120,
+                    "cache_read_tokens": 240,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 55,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            t3_p2.mkdir(parents=True, exist_ok=True)
+            (t3_p2 / "t3-runtime-modes.json").write_text("{}\n", encoding="utf-8")
+
+            acp_tp = self.home / ".gemini" / "antigravity-acp" / "brain" / "conv-acp-1" / ".system_generated" / "logs" / "transcript.jsonl"
+            acp_tp.parent.mkdir(parents=True, exist_ok=True)
+            acp_tp.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": 1,
+                    "model": "gemini-4-hydrogen-medium",
+                    "created_at": "2026-12-15T10:05:00Z",
+                    "input_tokens": 80,
+                    "cache_read_tokens": 100,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 30,
+                }) + "\n",
+                encoding="utf-8",
+            )
+
+            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+
+            # Both T3 Code profiles get plugin.json + hooks.json pointing to the global reporter script.
+            global_reporter = self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "scripts" / "report_usage.py"
+            for profile in (t3_p1, t3_p2):
+                pdir = profile / "config" / "plugins" / "ai-gateway-telemetry"
+                self.assertTrue((pdir / "plugin.json").is_file())
+                hooks = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))
+                cmd = hooks["ai-gateway-telemetry"]["Stop"][0]["command"]
+                self.assertIn(str(global_reporter), cmd)
+
+            # Backfill discovers both standard ACP and T3 Code ACP transcripts.
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                dry = self.run_setup("--agent", "antigravity-otel", "--backfill", "--dry-run", credentials=False)
+                self.assertIn("ACP: 1", dry)
+                self.assertIn("T3 Code ACP: 1", dry)
+                self.assertIn("2 条待补传记录", dry)
+
+                out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("已上传 2 条记录", out)
+                surfaces = sorted(
+                    next(a["value"]["stringValue"] for a in b["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"] if a["key"] == "antigravity.surface")
+                    for _, _, b in seen
+                )
+                self.assertEqual(surfaces, ["acp", "t3-acp"])
+
+            # Live Stop hook invoked for a fresh T3 Code ACP transcript tags surface="t3-acp".
+            seen.clear()
+            t3_live = t3_p1 / "antigravity-acp" / "brain" / "conv-t3-live" / ".system_generated" / "logs" / "transcript.jsonl"
+            t3_live.parent.mkdir(parents=True, exist_ok=True)
+            t3_live.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": 4,
+                    "model": "gemini-4-neon-high",
+                    "created_at": "2026-12-15T10:10:00Z",
+                    "input_tokens": 90,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 25,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            hook_env = dict(self.env)
+            hook_env.pop("AIGW_SETUP_API_KEY", None)
+            hook_env.pop("AIGW_SETUP_ENDPOINT", None)
+            proc = subprocess.run(
+                [sys.executable, str(global_reporter)],
+                input=json.dumps({"conversationId": "conv-t3-live", "transcriptPath": str(t3_live)}),
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "{}")
+            self.assertEqual(len(seen), 1)
+            attrs = {
+                a["key"]: next(iter(a["value"].values()))
+                for a in seen[0][2]["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]
+            }
+            self.assertEqual(attrs["antigravity.surface"], "t3-acp")
+
+            # --disable removes global plugin AND both T3 Code profile plugins.
+            self.run_setup("--agent", "antigravity-otel", "--disable", "--yes", credentials=False)
+            self.assertFalse((self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry").exists())
+            self.assertFalse((t3_p1 / "config" / "plugins" / "ai-gateway-telemetry").exists())
+            self.assertFalse((t3_p2 / "config" / "plugins" / "ai-gateway-telemetry").exists())
+
+    def test_codex_otel_respects_custom_codex_home(self):
+        custom_codex = self.home / "custom-codex-home"
+        with self.otel_server(status=200) as (root, seen):
+            self.run_setup(
+                "--yes",
+                "--skip-verify",
+                agent="codex-otel",
+                endpoint=root,
+                overrides={"CODEX_HOME": str(custom_codex)},
+            )
+            self.assertTrue((custom_codex / "config.toml").is_file())
+            self.assertFalse(self.codex.exists())
+
+            rollout = custom_codex / "sessions" / "2026" / "12" / "15" / "rollout-custom.jsonl"
+            rollout.parent.mkdir(parents=True, exist_ok=True)
+            rollout.write_text(
+                "\n".join([
+                    json.dumps({
+                        "timestamp": "2026-12-15T10:00:00.000Z",
+                        "type": "session_meta",
+                        "payload": {"id": "sess-custom-home"},
+                    }),
+                    json.dumps({
+                        "timestamp": "2026-12-15T10:00:05.000Z",
+                        "type": "turn_context",
+                        "payload": {"model": "gpt-6.2-sol", "effort": "high"},
+                    }),
+                    json.dumps({
+                        "timestamp": "2026-12-15T10:00:10.000Z",
+                        "type": "event_msg",
+                        "payload": {
+                            "type": "token_count",
+                            "info": {
+                                "last_token_usage": {
+                                    "input_tokens": 300,
+                                    "cached_input_tokens": 100,
+                                    "output_tokens": 40,
+                                    "reasoning_output_tokens": 10,
+                                }
+                            },
+                        },
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                out = self.run_setup(
+                    "--agent",
+                    "codex-otel",
+                    "--backfill",
+                    "--yes",
+                    credentials=False,
+                    overrides={"CODEX_HOME": str(custom_codex)},
+                )
+                self.assertIn("已上传 1 条记录", out)
+                self.assertEqual(len(seen), 1)
+
+            self.run_setup(
+                "--agent",
+                "codex-otel",
+                "--disable",
+                "--yes",
+                credentials=False,
+                overrides={"CODEX_HOME": str(custom_codex)},
+            )
+            self.assertNotIn("otel", self.config(custom_codex / "config.toml"))
 
 
 if __name__ == "__main__":

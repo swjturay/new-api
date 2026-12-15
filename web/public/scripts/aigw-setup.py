@@ -24,7 +24,7 @@ import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 
-SCRIPT_VERSION = "2026.12.15.4"
+SCRIPT_VERSION = "2026.12.15.5"
 BACKFILL_BATCH_SIZE = 100
 BACKFILL_BATCH_DELAY = 0.1
 TOMLI_WHEEL = "tomli-2.2.1-py3-none-any.whl"
@@ -538,6 +538,10 @@ def make_event_id(conv_id: str, step_index: int) -> str:
 
 def detect_surface(transcript_path: str) -> str:
     norm = transcript_path.replace("\\\\", "/").lower()
+    if "/antigravity-acp/" in norm:
+        if "/.t3/" in norm or "/providers/antigravity/" in norm:
+            return "t3-acp"
+        return "acp"
     if "/antigravity-cli/" in norm:
         return "cli"
     if "/antigravity-ide/" in norm:
@@ -746,6 +750,46 @@ def format_hook_command(python_cmd: str, script_path: Path) -> str:
     return f'{py_part} "{script_path}"'
 
 
+def _t3_antigravity_profile_dirs(home: Path) -> list[Path]:
+    roots: list[Path] = [home / ".t3" / "userdata" / "providers" / "antigravity"]
+    t3_home = os.environ.get("T3CODE_HOME", "").strip()
+    if t3_home:
+        base = Path(os.path.expandvars(t3_home)).expanduser().absolute()
+        roots.append(base / "userdata" / "providers" / "antigravity")
+        roots.append(base / "providers" / "antigravity")
+    t3_state = os.environ.get("T3_STATE_DIR", "").strip()
+    if t3_state:
+        roots.append(Path(os.path.expandvars(t3_state)).expanduser().absolute() / "providers" / "antigravity")
+
+    profiles: list[Path] = []
+    seen: set[Path] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if not child.is_dir():
+                continue
+            if not (
+                (child / "antigravity-acp").is_dir()
+                or (child / "t3-runtime-modes.json").is_file()
+                or (child / "config").is_dir()
+            ):
+                continue
+            resolved = child.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            profiles.append(child)
+    return profiles
+
+
+def _codex_otel_home(setup: Setup) -> Path:
+    override = os.environ.get("CODEX_HOME", "").strip()
+    if override:
+        return Path(os.path.expandvars(override)).expanduser().absolute()
+    return setup.home / ".codex"
+
+
 def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
     telemetry_path = setup.home / ".aigw" / "telemetry.json"
     plugin_dir = setup.home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
@@ -769,7 +813,7 @@ def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
         "name": ANTIGRAVITY_PLUGIN_NAME,
         "displayName": "AI Gateway Usage Telemetry",
         "version": "1.0.0",
-        "description": "Reports Antigravity (App / CLI / IDE) token usage metadata (model name and token counts only; no prompts or code) to AI Gateway via OTLP-HTTP on turn completion.",
+        "description": "Reports Antigravity (App / CLI / IDE / ACP) token usage metadata (model name and token counts only; no prompts or code) to AI Gateway via OTLP-HTTP on turn completion.",
         "author": {"name": "HiSpark Platform Engineering"},
     }
     hooks_meta = {
@@ -783,19 +827,37 @@ def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
             ]
         }
     }
-    return {
+    plugin_meta_str = json_config(plugin_meta)
+    hooks_meta_str = json_config(hooks_meta)
+    files: dict[Path, str] = {
         telemetry_path: json_config(telemetry),
-        plugin_json_path: json_config(plugin_meta),
-        hooks_json_path: json_config(hooks_meta),
+        plugin_json_path: plugin_meta_str,
+        hooks_json_path: hooks_meta_str,
         reporter_path: ANTIGRAVITY_REPORTER_SCRIPT,
     }
+    # T3 Code isolates each Antigravity ACP provider under its own GEMINI_HOME
+    # (~/.t3/userdata/providers/antigravity/<hash>/) and does not link global plugins/hooks.
+    # Sync plugin.json + hooks.json (pointing via absolute path to the global reporter script)
+    # into each discovered T3 Code profile so live Stop hooks fire there too.
+    for profile_dir in _t3_antigravity_profile_dirs(setup.home):
+        t3_plugin_dir = profile_dir / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+        t3_plugin_json = t3_plugin_dir / "plugin.json"
+        t3_hooks_json = t3_plugin_dir / "hooks.json"
+        setup.read(t3_plugin_json)
+        setup.read(t3_hooks_json)
+        files[t3_plugin_json] = plugin_meta_str
+        files[t3_hooks_json] = hooks_meta_str
+    return files
 
 
 def antigravity_otel_disable(setup: Setup) -> None:
-    plugin_dir = setup.home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+    plugin_dirs = [setup.home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME]
+    for profile_dir in _t3_antigravity_profile_dirs(setup.home):
+        plugin_dirs.append(profile_dir / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME)
+    existing_plugin_dirs = [p for p in plugin_dirs if p.exists()]
     telemetry_path = setup.home / ".aigw" / "telemetry.json"
     cursor_path = setup.home / ".aigw" / "antigravity-otel-cursor.json"
-    targets = [p for p in (plugin_dir, telemetry_path, cursor_path) if p.exists()]
+    targets = existing_plugin_dirs + [p for p in (telemetry_path, cursor_path) if p.exists()]
     if not targets:
         log("未检测到 Antigravity OTel 遥测配置，无需停用")
         return
@@ -809,9 +871,10 @@ def antigravity_otel_disable(setup: Setup) -> None:
             log(str(path))
         if input("[aigw] 继续停用吗？[y/N] ").strip().lower() not in {"y", "yes"}:
             raise SetupError("已取消停用操作")
-    if plugin_dir.exists():
-        shutil.rmtree(plugin_dir)
-        log(f"已移除 {plugin_dir}")
+    for pdir in existing_plugin_dirs:
+        if pdir.exists():
+            shutil.rmtree(pdir)
+            log(f"已移除 {pdir}")
     for file_path in (telemetry_path, cursor_path):
         if file_path.exists():
             file_path.unlink()
@@ -826,7 +889,7 @@ def antigravity_otel_disable(setup: Setup) -> None:
 
 
 def codex_otel_config(setup: Setup) -> dict[Path, str]:
-    path = setup.home / ".codex" / "config.toml"
+    path = _codex_otel_home(setup) / "config.toml"
     config = setup.read(path)
     otel = object_field(config, "otel")
     otel["log_user_prompt"] = False
@@ -841,7 +904,7 @@ def codex_otel_config(setup: Setup) -> dict[Path, str]:
 
 
 def codex_otel_disable(setup: Setup) -> None:
-    path = setup.home / ".codex" / "config.toml"
+    path = _codex_otel_home(setup) / "config.toml"
     config = setup.read(path)
     if setup.originals[path] is None or "otel" not in config:
         log("未检测到 Codex OTel 配置，无需停用")
@@ -984,6 +1047,7 @@ ANTIGRAVITY_SURFACES = (
     ("app", "App", "antigravity"),
     ("cli", "CLI", "antigravity-cli"),
     ("ide", "IDE", "antigravity-ide"),
+    ("acp", "ACP", "antigravity-acp"),
 )
 
 
@@ -1056,8 +1120,17 @@ def antigravity_otel_backfill(setup: Setup) -> None:
             surface_counts[label] = len(found)
             for tp in found:
                 transcripts.append((surface, label, tp))
+    t3_found: list[Path] = []
+    for profile_dir in _t3_antigravity_profile_dirs(setup.home):
+        brain_dir = profile_dir / "antigravity-acp" / "brain"
+        if brain_dir.is_dir():
+            t3_found.extend(sorted(brain_dir.glob("*/.system_generated/logs/transcript.jsonl")))
+    if t3_found:
+        surface_counts["T3 Code ACP"] = len(t3_found)
+        for tp in t3_found:
+            transcripts.append(("t3-acp", "T3 Code ACP", tp))
     if not transcripts:
-        log("未在 ~/.gemini/antigravity{,-cli,-ide}/brain/ 发现任何历史会话日志，无需补传")
+        log("未在 ~/.gemini/antigravity{,-cli,-ide,-acp}/brain/ 或 ~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/ 发现任何历史会话日志，无需补传")
         return
 
     surface_summary = "，".join(f"{lbl}: {cnt}" for lbl, cnt in surface_counts.items())
@@ -1110,7 +1183,7 @@ def antigravity_otel_backfill(setup: Setup) -> None:
 
 
 def _resolve_codex_otel_creds(setup: Setup) -> tuple[str, str]:
-    path = setup.home / ".codex" / "config.toml"
+    path = _codex_otel_home(setup) / "config.toml"
     endpoint = ""
     api_key = ""
     if path.is_file():
@@ -1129,7 +1202,7 @@ def _resolve_codex_otel_creds(setup: Setup) -> tuple[str, str]:
     if not api_key:
         api_key = os.environ.get("AIGW_SETUP_API_KEY", "").strip()
     if not api_key or not endpoint:
-        raise SetupError("未检测到 Codex OTel 配置（~/.codex/config.toml [otel]），请先执行一键开启命令")
+        raise SetupError(f"未检测到 Codex OTel 配置（{path} [otel]），请先执行一键开启命令")
     return _normalize_otel_logs_endpoint(endpoint), api_key
 
 
@@ -1292,25 +1365,31 @@ def _scan_codex_rollout(path: Path, prev_lines: int) -> tuple[list[dict[str, Any
 
 def codex_otel_backfill(setup: Setup) -> None:
     endpoint, api_key = _resolve_codex_otel_creds(setup)
-    codex_dir = setup.home / ".codex"
+    default_codex_dir = (setup.home / ".codex").resolve()
+    codex_dir = _codex_otel_home(setup)
     rollouts: list[Path] = []
     for sub in ("sessions", "archived_sessions"):
         sub_dir = codex_dir / sub
         if sub_dir.is_dir():
             rollouts.extend(sorted(sub_dir.rglob("*.jsonl")))
     if not rollouts:
-        log("未在 ~/.codex/sessions/ 或 ~/.codex/archived_sessions/ 发现任何历史会话日志，无需补传")
+        log(f"未在 {codex_dir}/sessions/ 或 {codex_dir}/archived_sessions/ 发现任何历史会话日志，无需补传")
         return
 
     cursor_path = setup.home / ".aigw" / "codex-otel-backfill-cursor.json"
     cursor = _load_json_state(cursor_path, {"files": {}})
     file_cursors = cursor.setdefault("files", {})
+    custom_prefix = (
+        ""
+        if codex_dir.resolve() == default_codex_dir
+        else f"{hashlib.sha256(str(codex_dir.resolve()).encode('utf-8')).hexdigest()[:12]}:"
+    )
 
     per_file: list[tuple[str, int, list[dict[str, Any]]]] = []
     all_timestamps: list[str] = []
     total_records = 0
     for fp in rollouts:
-        rel_key = str(fp.relative_to(codex_dir)).replace("\\", "/")
+        rel_key = custom_prefix + str(fp.relative_to(codex_dir)).replace("\\", "/")
         prev_lines = int(file_cursors.get(rel_key, 0))
         recs, total_lines, ts_list = _scan_codex_rollout(fp, prev_lines)
         if recs:
