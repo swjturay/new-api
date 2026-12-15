@@ -651,7 +651,8 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(self.config(plugin_json)["name"], "ai-gateway-telemetry")
             hooks = self.config(hooks_json)
             hook_cmd = hooks["ai-gateway-telemetry"]["Stop"][0]["command"]
-            self.assertIn("./scripts/report_usage.py", hook_cmd)
+            self.assertIn(str(reporter), hook_cmd)
+            self.assertEqual(self.config(plugin_json)["$schema"], "https://antigravity.google/schemas/v1/plugin.json")
             self.assertTrue(reporter.is_file())
             if os.name != "nt":
                 self.assertEqual(reporter.stat().st_mode & 0o777, 0o700)
@@ -722,7 +723,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("临时便携 Python", output)
         hooks = self.config(self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "hooks.json")
         cmd = hooks["ai-gateway-telemetry"]["Stop"][0]["command"]
-        self.assertIn("./scripts/report_usage.py", cmd)
+        self.assertIn("report_usage.py", cmd)
         self.assertNotIn("aigw-setup-temp", cmd)
 
     def test_codex_otel_enable_preserves_existing_provider_and_disable(self):
@@ -1024,6 +1025,92 @@ class SetupTests(unittest.TestCase):
             total_sent = sum(len(b["resourceLogs"][0]["scopeLogs"][0]["logRecords"]) for _, _, b in seen)
             self.assertEqual(total_sent, 550)
             self.assertEqual(len(seen), 6)  # 6 batches of <=100
+
+    def test_antigravity_otel_cli_and_ide_surfaces_backfill_and_hook(self):
+        with self.otel_server(status=200) as (root, seen):
+            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+
+            # Seed App, CLI (antigravity-cli), and IDE (antigravity-ide) transcripts.
+            for app_dir, conv_id in (
+                ("antigravity", "conv-app-1"),
+                ("antigravity-cli", "conv-cli-1"),
+                ("antigravity-ide", "conv-ide-1"),
+            ):
+                tp = self.home / ".gemini" / app_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+                tp.parent.mkdir(parents=True, exist_ok=True)
+                tp.write_text(
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "step_index": 2,
+                        "model": "gemini-4-neon-high",
+                        "created_at": "2026-12-15T08:00:00Z",
+                        "input_tokens": 100,
+                        "cache_read_tokens": 200,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 40,
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                dry = self.run_setup("--agent", "antigravity-otel", "--backfill", "--dry-run", credentials=False)
+                self.assertIn("App: 1", dry)
+                self.assertIn("CLI: 1", dry)
+                self.assertIn("IDE: 1", dry)
+                self.assertIn("3 条待补传记录", dry)
+
+                out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("已上传 3 条记录", out)
+                surfaces = sorted(
+                    next(a["value"]["stringValue"] for a in b["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"] if a["key"] == "antigravity.surface")
+                    for _, _, b in seen
+                )
+                self.assertEqual(surfaces, ["app", "cli", "ide"])
+
+            # Verify live hook detects CLI surface + rootConversationId from antigravity-cli transcriptPath.
+            seen.clear()
+            cli_tp = self.home / ".gemini" / "antigravity-cli" / "brain" / "conv-cli-live" / ".system_generated" / "logs" / "transcript.jsonl"
+            cli_tp.parent.mkdir(parents=True, exist_ok=True)
+            cli_tp.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": 9,
+                    "model": "gemini-4-hydrogen-high",
+                    "created_at": "2026-12-15T09:00:00Z",
+                    "input_tokens": 50,
+                    "cache_read_tokens": 100,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 20,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            reporter = self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "scripts" / "report_usage.py"
+            hook_env = dict(self.env)
+            hook_env.pop("AIGW_SETUP_API_KEY", None)
+            hook_env.pop("AIGW_SETUP_ENDPOINT", None)
+            proc = subprocess.run(
+                [sys.executable, str(reporter)],
+                input=json.dumps({
+                    "conversationId": "conv-cli-live",
+                    "rootConversationId": "conv-cli-root",
+                    "transcriptPath": str(cli_tp),
+                }),
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "{}")
+            self.assertEqual(len(seen), 1)
+            attrs = {
+                a["key"]: next(iter(a["value"].values()))
+                for a in seen[0][2]["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]
+            }
+            self.assertEqual(attrs["antigravity.surface"], "cli")
+            self.assertEqual(attrs["antigravity.root_conversation_id"], "conv-cli-root")
 
 
 if __name__ == "__main__":

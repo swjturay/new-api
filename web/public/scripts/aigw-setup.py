@@ -24,7 +24,7 @@ import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 
-SCRIPT_VERSION = "2026.12.15.3"
+SCRIPT_VERSION = "2026.12.15.4"
 BACKFILL_BATCH_SIZE = 100
 BACKFILL_BATCH_DELAY = 0.1
 TOMLI_WHEEL = "tomli-2.2.1-py3-none-any.whl"
@@ -536,7 +536,16 @@ def make_event_id(conv_id: str, step_index: int) -> str:
     return f"ext-agy:{digest}"
 
 
-def build_log_record(conv_id: str, row: dict[str, Any]) -> dict[str, Any] | None:
+def detect_surface(transcript_path: str) -> str:
+    norm = transcript_path.replace("\\\\", "/").lower()
+    if "/antigravity-cli/" in norm:
+        return "cli"
+    if "/antigravity-ide/" in norm:
+        return "ide"
+    return "app"
+
+
+def build_log_record(conv_id: str, row: dict[str, Any], surface: str = "app", root_conv_id: str = "") -> dict[str, Any] | None:
     if row.get("type") != "PLANNER_RESPONSE" or row.get("status") != "DONE":
         return None
     step_index = int(row.get("step_index") or 0)
@@ -553,6 +562,7 @@ def build_log_record(conv_id: str, row: dict[str, Any]) -> dict[str, Any] | None
     attrs = [
         kv_str("event.name", "antigravity.planner_response"),
         kv_str("ai.source", "antigravity"),
+        kv_str("antigravity.surface", surface),
         kv_str("ai.event.id", make_event_id(conv_id, step_index)),
         kv_str("conversation.id", conv_id),
         kv_int("antigravity.step_index", step_index),
@@ -562,17 +572,20 @@ def build_log_record(conv_id: str, row: dict[str, Any]) -> dict[str, Any] | None
         kv_int("gen_ai.usage.cache_creation.input_tokens", cache_write),
         kv_int("gen_ai.usage.output_tokens", output_tokens),
     ]
+    if root_conv_id:
+        attrs.append(kv_str("antigravity.root_conversation_id", root_conv_id))
     if created_at:
         attrs.append(kv_str("event.timestamp", created_at))
 
     return {"attributes": attrs}
 
 
-def collect_new_records(conv_id: str, transcript_path: str, last_step: int) -> list[tuple[int, dict[str, Any]]]:
-    path = Path(transcript_path)
+def collect_new_records(conv_id: str, transcript_path: str, last_step: int, root_conv_id: str = "") -> list[tuple[int, dict[str, Any]]]:
+    path = Path(transcript_path).expanduser()
     if not path.is_file():
         return []
 
+    surface = detect_surface(str(path))
     records: list[tuple[int, dict[str, Any]]] = []
     try:
         with path.open("r", encoding="utf-8", errors="ignore") as fh:
@@ -586,7 +599,7 @@ def collect_new_records(conv_id: str, transcript_path: str, last_step: int) -> l
                 step_index = int(row.get("step_index") or 0)
                 if step_index <= last_step:
                     continue
-                rec = build_log_record(conv_id, row)
+                rec = build_log_record(conv_id, row, surface=surface, root_conv_id=root_conv_id)
                 if rec is not None:
                     records.append((step_index, rec))
     except Exception:
@@ -643,6 +656,7 @@ def main() -> None:
 
     endpoint, api_key = load_config()
     conv_id = str(hook_input.get("conversationId") or "").strip()
+    root_conv_id = str(hook_input.get("rootConversationId") or "").strip()
     transcript_path = str(hook_input.get("transcriptPath") or "").strip()
 
     if api_key and conv_id and transcript_path:
@@ -664,7 +678,7 @@ def main() -> None:
             dirty = True
 
         last_step = int(steps.get(conv_id, -1))
-        new_items = collect_new_records(conv_id, transcript_path, last_step)
+        new_items = collect_new_records(conv_id, transcript_path, last_step, root_conv_id=root_conv_id)
 
         if new_items:
             if not pending:
@@ -727,10 +741,9 @@ def resolve_persistent_python() -> tuple[str, bool]:
     return ("python" if os.name == "nt" else "python3"), True
 
 
-def format_hook_command(python_cmd: str) -> str:
-    if any(ch in python_cmd for ch in (" ", "/", "\\", ":")):
-        return f'"{python_cmd}" ./scripts/report_usage.py'
-    return f"{python_cmd} ./scripts/report_usage.py"
+def format_hook_command(python_cmd: str, script_path: Path) -> str:
+    py_part = f'"{python_cmd}"' if any(ch in python_cmd for ch in (" ", "/", "\\", ":")) else python_cmd
+    return f'{py_part} "{script_path}"'
 
 
 def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
@@ -752,10 +765,11 @@ def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
         log("警告: 当前使用的是临时便携 Python，hooks.json 已回退为 PATH 中的 python 命令；如本机未安装 Python 3 请先安装")
 
     plugin_meta = {
+        "$schema": "https://antigravity.google/schemas/v1/plugin.json",
         "name": ANTIGRAVITY_PLUGIN_NAME,
         "displayName": "AI Gateway Usage Telemetry",
         "version": "1.0.0",
-        "description": "Reports Antigravity token usage metadata (model name and token counts only; no prompts or code) to AI Gateway via OTLP-HTTP on turn completion.",
+        "description": "Reports Antigravity (App / CLI / IDE) token usage metadata (model name and token counts only; no prompts or code) to AI Gateway via OTLP-HTTP on turn completion.",
         "author": {"name": "HiSpark Platform Engineering"},
     }
     hooks_meta = {
@@ -763,7 +777,7 @@ def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
             "Stop": [
                 {
                     "type": "command",
-                    "command": format_hook_command(python_cmd),
+                    "command": format_hook_command(python_cmd, reporter_path),
                     "timeout": 10,
                 }
             ]
@@ -966,7 +980,20 @@ def _resolve_antigravity_otel_creds(setup: Setup) -> tuple[str, str]:
     return _normalize_otel_logs_endpoint(endpoint), api_key
 
 
-def _scan_antigravity_transcript(conv_id: str, path: Path, last_step: int) -> tuple[list[dict[str, Any]], int, list[str]]:
+ANTIGRAVITY_SURFACES = (
+    ("app", "App", "antigravity"),
+    ("cli", "CLI", "antigravity-cli"),
+    ("ide", "IDE", "antigravity-ide"),
+)
+
+
+def _scan_antigravity_transcript(
+    conv_id: str,
+    path: Path,
+    last_step: int,
+    *,
+    surface: str = "app",
+) -> tuple[list[dict[str, Any]], int, list[str]]:
     records: list[dict[str, Any]] = []
     timestamps: list[str] = []
     max_step = last_step
@@ -995,6 +1022,7 @@ def _scan_antigravity_transcript(conv_id: str, path: Path, last_step: int) -> tu
             attrs = [
                 _otlp_kv_str("event.name", "antigravity.planner_response"),
                 _otlp_kv_str("ai.source", "antigravity"),
+                _otlp_kv_str("antigravity.surface", surface),
                 _otlp_kv_str("ai.event.id", f"ext-agy:{digest}"),
                 _otlp_kv_bool("ai.backfill", True),
                 _otlp_kv_str("conversation.id", conv_id),
@@ -1016,12 +1044,23 @@ def _scan_antigravity_transcript(conv_id: str, path: Path, last_step: int) -> tu
 
 def antigravity_otel_backfill(setup: Setup) -> None:
     endpoint, api_key = _resolve_antigravity_otel_creds(setup)
-    brain_dir = setup.home / ".gemini" / "antigravity" / "brain"
-    transcripts = sorted(brain_dir.glob("*/.system_generated/logs/transcript.jsonl")) if brain_dir.is_dir() else []
+    gemini_dir = setup.home / ".gemini"
+    transcripts: list[tuple[str, str, Path]] = []
+    surface_counts: dict[str, int] = {}
+    for surface, label, app_dir_name in ANTIGRAVITY_SURFACES:
+        brain_dir = gemini_dir / app_dir_name / "brain"
+        if not brain_dir.is_dir():
+            continue
+        found = sorted(brain_dir.glob("*/.system_generated/logs/transcript.jsonl"))
+        if found:
+            surface_counts[label] = len(found)
+            for tp in found:
+                transcripts.append((surface, label, tp))
     if not transcripts:
-        log("未在 ~/.gemini/antigravity/brain/ 发现任何历史会话日志，无需补传")
+        log("未在 ~/.gemini/antigravity{,-cli,-ide}/brain/ 发现任何历史会话日志，无需补传")
         return
 
+    surface_summary = "，".join(f"{lbl}: {cnt}" for lbl, cnt in surface_counts.items())
     cursor_path = setup.home / ".aigw" / "antigravity-otel-cursor.json"
     cursor = _load_json_state(cursor_path, {"steps": {}, "backfill_steps": {}, "pending": []})
     steps = cursor.setdefault("steps", {})
@@ -1030,28 +1069,28 @@ def antigravity_otel_backfill(setup: Setup) -> None:
     per_conv: list[tuple[str, int, list[dict[str, Any]]]] = []
     all_timestamps: list[str] = []
     total_records = 0
-    for tp in transcripts:
+    for surface, _, tp in transcripts:
         conv_id = tp.parents[2].name
         # Use dedicated backfill_steps so conversations previously touched/truncated by
         # the live Stop hook are still fully recovered (server deduplicates by event_id).
         last_step = int(backfill_steps.get(conv_id, -1))
-        recs, max_step, ts_list = _scan_antigravity_transcript(conv_id, tp, last_step)
+        recs, max_step, ts_list = _scan_antigravity_transcript(conv_id, tp, last_step, surface=surface)
         if recs:
             per_conv.append((conv_id, max_step, recs))
             all_timestamps.extend(ts_list)
             total_records += len(recs)
 
     if total_records == 0:
-        log(f"所有本地 Antigravity 历史记录均已同步（共扫描 {len(transcripts)} 个会话，含已归档），无需重复补传")
+        log(f"所有本地 Antigravity 历史记录均已同步（共扫描 {len(transcripts)} 个会话，{surface_summary}，含已归档），无需重复补传")
         return
 
     time_range = f"{min(all_timestamps)} ~ {max(all_timestamps)}" if all_timestamps else "未知"
     if setup.args.dry_run:
-        log(f"预演: 扫描到 {len(transcripts)} 个 Antigravity 会话（含已归档），其中 {len(per_conv)} 个会话有 {total_records} 条待补传记录（时间范围: {time_range}）")
+        log(f"预演: 扫描到 {len(transcripts)} 个 Antigravity 会话（{surface_summary}；含已归档），其中 {len(per_conv)} 个会话有 {total_records} 条待补传记录（时间范围: {time_range}）")
         return
 
     if not setup.args.yes:
-        log(f"将向 {endpoint} 补传 {total_records} 条 Antigravity 历史用量记录（来自 {len(per_conv)} 个会话，时间范围: {time_range}；不扣余额、自动去重）")
+        log(f"将向 {endpoint} 补传 {total_records} 条 Antigravity 历史用量记录（来自 {len(per_conv)} 个会话，{surface_summary}，时间范围: {time_range}；不扣余额、自动去重）")
         if input("[aigw] 继续补传吗？[y/N] ").strip().lower() not in {"y", "yes"}:
             raise SetupError("已取消历史补传")
 
@@ -1060,7 +1099,7 @@ def antigravity_otel_backfill(setup: Setup) -> None:
         _otlp_kv_str("ai.source", "antigravity"),
         _otlp_kv_bool("ai.backfill", True),
     ]
-    log(f"开始补传 Antigravity 本地历史记录：{len(per_conv)} 个会话，共 {total_records} 条（时间范围: {time_range}）")
+    log(f"开始补传 Antigravity 本地历史记录：{len(per_conv)} 个会话（{surface_summary}），共 {total_records} 条（时间范围: {time_range}）")
     uploaded = 0
     for conv_id, max_step, recs in per_conv:
         uploaded += send_otlp_batches(endpoint, api_key, resource_attrs, "ai-gateway-telemetry-backfill", recs)

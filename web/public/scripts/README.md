@@ -1,6 +1,6 @@
 # AIGW one-click setup
 
-Version 2026.12.15.3. Use your gateway’s HTTPS URL as the endpoint. The launchers use Python 3.8 or newer and can download a checksum-verified portable interpreter if needed (trying domestic mirrors first and falling back to official upstream releases: Huawei Cloud → npmmirror → python.org on Windows; npmmirror → NJU mirror → GitHub on macOS/Linux). For Python versions without `tomllib`, they also download the checksum-pinned `tomli` wheel. No pip installation is required.
+Version 2026.12.15.4. Use your gateway’s HTTPS URL as the endpoint. The launchers use Python 3.8 or newer and can download a checksum-verified portable interpreter if needed (trying domestic mirrors first and falling back to official upstream releases: Huawei Cloud → npmmirror → python.org on Windows; npmmirror → NJU mirror → GitHub on macOS/Linux). For Python versions without `tomllib`, they also download the checksum-pinned `tomli` wheel. No pip installation is required.
 
 ## Run setup
 
@@ -42,7 +42,7 @@ AIGW_SETUP_AGENT=opencode python3 aigw-setup.py --models gpt-6.2-sol,claude-sonn
 - `--list-agents` prints supported agent IDs.
 - `--agent AGENT_ID` overrides `AIGW_SETUP_AGENT` (useful with `--disable`, where no API key is required).
 - `--disable` disables telemetry-only configuration for `antigravity-otel` (removes plugin & `~/.aigw/telemetry.json`) or `codex-otel` (backs up `~/.codex/config.toml` and removes only `[otel]`). Supports `--dry-run` and `--yes`.
-- `--backfill` scans and uploads all local historical usage records (including archived conversations) for `antigravity-otel` (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`) or `codex-otel` (`~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl`). Reuses locally configured credentials without requiring an API key on the command line, updates local cursors, and supports `--dry-run` and `--yes`.
+- `--backfill` scans and uploads all local historical usage records (including archived conversations) for `antigravity-otel` (`~/.gemini/antigravity{,-cli,-ide}/brain/*/.system_generated/logs/transcript.jsonl`, covering App, CLI `agy`, and IDE) or `codex-otel` (`~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl`). Reuses locally configured credentials without requiring an API key on the command line, updates local cursors, and supports `--dry-run` and `--yes`.
 - `--dry-run` validates the candidate and lists affected files. It skips writes and post-write checks. Model discovery can still run for Codex and OpenCode.
 - `--yes` skips confirmation before updating existing files.
 - `--list-backups` lists backups under the config root. `--restore BACKUP_FILE` validates and restores a backup, saving a separate backup of the current file first.

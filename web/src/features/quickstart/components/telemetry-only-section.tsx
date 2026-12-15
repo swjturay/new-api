@@ -89,9 +89,9 @@ interface TelemetryClientOption {
 const TELEMETRY_CLIENTS: readonly TelemetryClientOption[] = [
   {
     id: 'antigravity-otel',
-    nameKey: 'Antigravity',
+    nameKey: 'Antigravity (App / CLI / IDE)',
     subtitleKey:
-      'Installs the local Stop Hook plugin to report token counts incrementally without changing model routing.',
+      'Installs the shared Stop Hook plugin for Antigravity App, CLI (agy), and IDE to report token counts incrementally without changing model routing.',
     badgeKey: 'Stop Hook Plugin',
   },
   {
@@ -271,7 +271,7 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
           <div>
             <h2 className='text-foreground text-base font-semibold'>
               {isAntigravity
-                ? t('Enable Antigravity usage telemetry')
+                ? t('Enable Antigravity (App / CLI / IDE) usage telemetry')
                 : t('Enable Codex (Personal Account) usage telemetry')}
             </h2>
             <p className='text-muted-foreground text-xs'>
@@ -397,7 +397,7 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
             <div className='text-muted-foreground text-xs'>
               {isAntigravity
                 ? t(
-                    'Installs ~/.gemini/config/plugins/ai-gateway-telemetry/ and ~/.aigw/telemetry.json, then runs an OTel connectivity check.'
+                    'Installs the shared plugin under ~/.gemini/config/plugins/ai-gateway-telemetry/ (works across Antigravity App, CLI agy, and IDE) and ~/.aigw/telemetry.json, then runs an OTel connectivity check.'
                   )
                 : t(
                     'Backs up ~/.codex/config.toml and merges only [otel] settings without changing model_provider, model, or auth.json.'
@@ -415,7 +415,7 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
             {isAntigravity && (
               <p className='text-muted-foreground text-xs'>
                 {t(
-                  'Tip: Antigravity loads the plugin automatically on new sessions. If it is already open, restart Antigravity once to activate the Stop Hook.'
+                  'Tip: Antigravity App, CLI (agy), and IDE share this plugin automatically on new sessions. If already open, restart once (or run agy plugin list / /hooks to verify the Stop Hook).'
                 )}
               </p>
             )}
@@ -444,7 +444,7 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
               <p className='text-muted-foreground text-xs leading-relaxed'>
                 {isAntigravity
                   ? t(
-                      'Scans all local ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl files (including archived conversations) and uploads them by original timestamps using ~/.aigw/telemetry.json. Safe to re-run (idempotent, zero balance deduction).'
+                      'Scans all local Antigravity App (~/.gemini/antigravity/), CLI (~/.gemini/antigravity-cli/), and IDE (~/.gemini/antigravity-ide/) brain transcript.jsonl files (including archived conversations) and uploads them by original timestamps using ~/.aigw/telemetry.json. Safe to re-run (idempotent, zero balance deduction).'
                     )
                   : t(
                       'Scans all local ~/.codex/sessions/ and ~/.codex/archived_sessions/ JSONL files (including archived conversations) and uploads them by original timestamps using your configured [otel] settings. Automatically deduplicates against gateway logs and live OTel events.'

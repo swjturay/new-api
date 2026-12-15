@@ -49,7 +49,9 @@ describe('TelemetryOnlySection', () => {
   it('places Antigravity first and selects it by default, then switches to Codex (Personal Account)', () => {
     render(<TelemetryOnlySection {...baseProps} />)
 
-    const agyButton = screen.getByRole('button', { name: /Antigravity/i })
+    const agyButton = screen.getByRole('button', {
+      name: /Antigravity \(App \/ CLI \/ IDE\)/i,
+    })
     const codexButton = screen.getByRole('button', {
       name: /Codex \(Personal Account\)/i,
     })
