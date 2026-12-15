@@ -353,6 +353,7 @@ func migrateDB() error {
 		&Ability{},
 		&ResponseBinding{},
 		&Log{},
+		&OtelTelemetryEvent{},
 		&Midjourney{},
 		&TopUp{},
 		&QuotaData{},

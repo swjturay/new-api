@@ -11,6 +11,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/shopspring/decimal"
 )
@@ -125,6 +127,34 @@ func CalculateOtelDisplayQuota(baseModel string, promptTokens, completionTokens,
 		return 0, true
 	}
 
+	baseInput := max(promptTokens-cacheReadTokens-cacheCreationTokens, 0)
+
+	// 1. Prefer tiered_expr billing when configured for this model (e.g. gpt-6.2-sol, gpt-6.3-astra).
+	if billing_setting.GetBillingMode(m) == billing_setting.BillingModeTieredExpr {
+		if exprStr, ok := billing_setting.GetBillingExpr(m); ok && strings.TrimSpace(exprStr) != "" {
+			snap := &billingexpr.BillingSnapshot{
+				ExprString:   exprStr,
+				ExprHash:     billingexpr.ExprHashString(exprStr),
+				GroupRatio:   1.0,
+				QuotaPerUnit: common.QuotaPerUnit,
+			}
+			params := billingexpr.TokenParams{
+				P:   float64(baseInput),
+				C:   float64(max(completionTokens, 0)),
+				Len: float64(max(promptTokens, 0)),
+				CR:  float64(max(cacheReadTokens, 0)),
+				CC:  float64(max(cacheCreationTokens, 0)),
+			}
+			if res, err := billingexpr.ComputeTieredQuota(snap, params); err == nil {
+				q := res.ActualQuotaAfterGroup
+				if q <= 0 && (promptTokens > 0 || completionTokens > 0) {
+					q = 1
+				}
+				return q, false
+			}
+		}
+	}
+
 	if modelPrice, usePrice := ratio_setting.GetModelPrice(m, false); usePrice && modelPrice > 0 {
 		dQuota := decimal.NewFromFloat(modelPrice).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 		q, _ := common.QuotaFromDecimalChecked(dQuota)
@@ -148,15 +178,7 @@ func CalculateOtelDisplayQuota(baseModel string, promptTokens, completionTokens,
 	if !hasCreateCacheRatio {
 		cacheCreateRatio = 1.0
 	}
-
-	var baseInput int
-	if uncachedInputSemantic {
-		// Antigravity/Claude style: promptTokens is total (uncached + cacheRead + cacheCreate).
-		baseInput = max(promptTokens-cacheReadTokens-cacheCreationTokens, 0)
-	} else {
-		// OpenAI/Codex style: promptTokens already includes cached & cache_write tokens.
-		baseInput = max(promptTokens-cacheReadTokens-cacheCreationTokens, 0)
-	}
+	_ = uncachedInputSemantic
 
 	dBase := decimal.NewFromInt(int64(baseInput))
 	dCacheRead := decimal.NewFromInt(int64(max(cacheReadTokens, 0))).Mul(decimal.NewFromFloat(cacheRatio))
