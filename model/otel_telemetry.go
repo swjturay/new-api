@@ -85,6 +85,41 @@ func NormalizeOtelBaseModel(model string) string {
 	return m
 }
 
+var otelTrailingEffortSuffixes = []string{
+	"-minimal",
+	"-low",
+	"-medium",
+	"-high",
+	"-xhigh",
+	"-max",
+	"-thinking",
+}
+
+// SplitOtelModelAndEffort normalizes an external agent model ID by stripping
+// any slash prefix, extracting a trailing reasoning/effort suffix (e.g.
+// "-high", "-medium", "-low", "-thinking"), and removing Antigravity's
+// internal "-tiered" routing marker.
+func SplitOtelModelAndEffort(rawModel string) (string, string) {
+	base := NormalizeOtelBaseModel(rawModel)
+	if base == "" {
+		return "", ""
+	}
+	effort := ""
+	lower := strings.ToLower(base)
+	for _, suf := range otelTrailingEffortSuffixes {
+		if len(lower) > len(suf) && strings.HasSuffix(lower, suf) {
+			effort = suf[1:]
+			base = strings.TrimSpace(base[:len(base)-len(suf)])
+			lower = strings.ToLower(base)
+			break
+		}
+	}
+	if len(lower) > len("-tiered") && strings.HasSuffix(lower, "-tiered") {
+		base = strings.TrimSpace(base[:len(base)-len("-tiered")])
+	}
+	return base, effort
+}
+
 func gatewayBillFingerprintKey(userId int, baseModel string, promptTokens, completionTokens int, bucket int64) string {
 	return fmt.Sprintf("gw:bill:%d:%s:%d:%d:%d", userId, baseModel, promptTokens, completionTokens, bucket)
 }
@@ -359,6 +394,7 @@ type ExternalOtelConsumeLogParams struct {
 	CacheReadTokens     int
 	CacheCreationTokens int
 	ReasoningTokens     int
+	ReasoningEffort     string
 	DisplayQuota        int
 	UseTimeSeconds      int
 	CreatedAt           int64
@@ -393,6 +429,9 @@ func RecordExternalOtelConsumeLog(params ExternalOtelConsumeLogParams) error {
 	}
 	if params.ReasoningTokens > 0 {
 		other.SetPublic("reasoning_tokens", params.ReasoningTokens)
+	}
+	if params.ReasoningEffort != "" {
+		other.SetPublic("reasoning_effort", params.ReasoningEffort)
 	}
 	if params.PricingUnconfigured {
 		other.SetPublic("pricing_unconfigured", true)

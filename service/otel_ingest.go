@@ -305,6 +305,7 @@ func IngestOtelLogs(req *OtlpExportLogsRequest) OtelIngestSummary {
 						CacheReadTokens:     ev.CacheReadTokens,
 						CacheCreationTokens: ev.CacheCreationTokens,
 						ReasoningTokens:     ev.ReasoningTokens,
+						ReasoningEffort:     ev.ReasoningEffort,
 						DisplayQuota:        ev.DisplayQuota,
 						UseTimeSeconds:      useTimeSec,
 						CreatedAt:           ev.OccurredAt.Unix(),
@@ -440,7 +441,13 @@ func normalizeOtelLogRecord(resAttrs map[string]any, identity OtelUserIdentity, 
 	case eventName == "antigravity.planner_response" || eventName == "gen_ai.client.inference":
 		ev.EventType = model.OtelEventTypeLLMRequest
 		ev.Model = firstNonEmpty(attrString(attrs, "gen_ai.request.model"), attrString(attrs, "model"))
-		ev.BaseModel = model.NormalizeOtelBaseModel(ev.Model)
+		baseModel, extractedEffort := model.SplitOtelModelAndEffort(ev.Model)
+		ev.BaseModel = baseModel
+		ev.ReasoningEffort = firstNonEmpty(
+			attrString(attrs, "reasoning_effort"),
+			attrString(attrs, "model_reasoning_effort"),
+			extractedEffort,
+		)
 		uncachedInput := max(firstPositiveInt(attrs, "gen_ai.usage.input_tokens", "input_tokens"), 0)
 		cacheRead := max(firstPositiveInt(attrs, "gen_ai.usage.cache_read.input_tokens", "cache_read_tokens"), 0)
 		cacheCreate := max(firstPositiveInt(attrs, "gen_ai.usage.cache_creation.input_tokens", "cache_write_tokens", "cache_creation_tokens"), 0)

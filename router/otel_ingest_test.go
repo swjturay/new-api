@@ -568,6 +568,119 @@ func TestOtelBackfillDeduplicatesAgainstLiveCodexAndHistoricalGateway(t *testing
 	assert.Equal(t, 3350, qd.TokenUsed)
 }
 
+func TestOtelAntigravityModelAndEffortNormalization(t *testing.T) {
+	cases := []struct {
+		raw        string
+		wantBase   string
+		wantEffort string
+	}{
+		{"gemini-4-hydrogen-high", "gemini-4-hydrogen", "high"},
+		{"gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen", "high"},
+		{"gemini-4-hydrogen-tiered", "gemini-4-hydrogen", ""},
+		{"gemini-4-neon-medium", "gemini-4-neon", "medium"},
+		{"gemini-4-carbon-high", "gemini-4-carbon", "high"},
+		{"gemini-4-argon-medium", "gemini-4-argon", "medium"},
+		{"claude-opus-5-5-high", "claude-opus-5-5", "high"},
+		{"claude-opus-4-6-thinking", "claude-opus-4-6", "thinking"},
+		{"gemini-3.8-flash-low", "gemini-3.8-flash", "low"},
+		{"aigw/gemini-4-neon-high", "gemini-4-neon", "high"},
+		{"gpt-4o-mini", "gpt-4o-mini", ""},
+		{"o3-mini", "o3-mini", ""},
+		{"gpt-6.3-astra", "gpt-6.3-astra", ""},
+		{"claude-sonnet-4-6", "claude-sonnet-4-6", ""},
+		{"deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-1214", ""},
+	}
+	for _, tc := range cases {
+		gotBase, gotEffort := model.SplitOtelModelAndEffort(tc.raw)
+		assert.Equal(t, tc.wantBase, gotBase, "raw=%s", tc.raw)
+		assert.Equal(t, tc.wantEffort, gotEffort, "raw=%s", tc.raw)
+	}
+
+	engine, db := setupOtelTestEnv(t)
+	t.Setenv("OTEL_INTERNAL_TOKEN", "test-internal-secret")
+
+	prevRatios := ratio_setting.GetModelRatioCopy()
+	prevComp := ratio_setting.GetCompletionRatioCopy()
+	prevCache := ratio_setting.GetCacheRatioCopy()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(mustJSON(t, prevRatios)))
+		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(mustJSON(t, prevComp)))
+		require.NoError(t, ratio_setting.UpdateCacheRatioByJSONString(mustJSON(t, prevCache)))
+	})
+	testRatios := ratio_setting.GetModelRatioCopy()
+	testRatios["gemini-4-hydrogen"] = 1.0
+	testComp := ratio_setting.GetCompletionRatioCopy()
+	testComp["gemini-4-hydrogen"] = 5.0
+	testCache := ratio_setting.GetCacheRatioCopy()
+	testCache["gemini-4-hydrogen"] = 0.05
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(mustJSON(t, testRatios)))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(mustJSON(t, testComp)))
+	require.NoError(t, ratio_setting.UpdateCacheRatioByJSONString(mustJSON(t, testCache)))
+
+	user := model.User{
+		Username: "normuser",
+		AffCode:  "norm1",
+		Group:    "解决方案开发与验证部001组",
+		Status:   common.UserStatusEnabled,
+		Quota:    10000,
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	batch := map[string]any{
+		"resourceLogs": []any{
+			map[string]any{
+				"resource": map[string]any{
+					"attributes": []any{
+						kvStr("service.name", "antigravity"),
+						kvStr("ai.source", "antigravity"),
+						kvInt("ai.user.id", user.Id),
+						kvStr("ai.user.name", user.Username),
+						kvStr("ai.user.group", user.Group),
+						kvInt("ai.token.id", 11),
+						kvStr("ai.token.name", "agy-norm"),
+					},
+				},
+				"scopeLogs": []any{
+					map[string]any{
+						"logRecords": []any{
+							map[string]any{
+								"attributes": []any{
+									kvStr("event.name", "antigravity.planner_response"),
+									kvStr("ai.event.id", "ext-agy:norm-tiered-1"),
+									kvStr("conversation.id", "conv-norm-1"),
+									kvStr("gen_ai.request.model", "gemini-4-hydrogen-tiered-high"),
+									kvInt("gen_ai.usage.input_tokens", 1000),
+									kvInt("gen_ai.usage.cache_read.input_tokens", 20000),
+									kvInt("gen_ai.usage.output_tokens", 200),
+									kvStr("event.timestamp", "2026-12-15T10:00:00Z"),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	s := postOtelIngest(t, engine, batch, false)
+	assert.Equal(t, 1, s.Inserted)
+	assert.Equal(t, 1, s.BYOARecorded)
+
+	var ev model.OtelTelemetryEvent
+	require.NoError(t, db.Where("event_id = ?", "ext-agy:norm-tiered-1").First(&ev).Error)
+	assert.Equal(t, "gemini-4-hydrogen-tiered-high", ev.Model)
+	assert.Equal(t, "gemini-4-hydrogen", ev.BaseModel)
+	assert.Equal(t, "high", ev.ReasoningEffort)
+	// (1000*1 + 20000*0.05 + 200*5) * 1.0 = (1000 + 1000 + 1000) = 3000
+	assert.Equal(t, 3000, ev.DisplayQuota)
+
+	var logRow model.Log
+	require.NoError(t, db.Where("request_id = ?", "ext-agy:norm-tiered-1").First(&logRow).Error)
+	assert.Equal(t, "gemini-4-hydrogen", logRow.ModelName)
+	assert.Equal(t, 3000, logRow.Quota)
+	assert.Contains(t, logRow.Other, `"reasoning_effort":"high"`)
+}
+
 func postOtelIngest(t *testing.T, engine *gin.Engine, payload any, useGzip bool) service.OtelIngestSummary {
 	t.Helper()
 	raw, err := json.Marshal(payload)
