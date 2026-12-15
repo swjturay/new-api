@@ -950,6 +950,81 @@ class SetupTests(unittest.TestCase):
         err_gw = self.run_setup("--agent", "codex", "--backfill", "--yes", credentials=False, code=1)
         self.assertIn("不支持 --backfill", err_gw)
 
+    def test_antigravity_backfill_recovers_truncated_live_hook_conversation_and_batches_large_transcript(self):
+        with self.otel_server(status=200) as (root, seen):
+            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+            # Pre-seed cursor with live Stop hook steps=999 (simulating prior truncation),
+            # but no backfill_steps yet -> --backfill must still scan from -1 and recover all steps!
+            cursor_path = self.home / ".aigw" / "antigravity-otel-cursor.json"
+            cursor_path.write_text(json.dumps({"steps": {"conv-long": 999}, "pending": []}), encoding="utf-8")
+
+            tp = self.home / ".gemini" / "antigravity" / "brain" / "conv-long" / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": idx,
+                    "model": "gemini-4-neon-high",
+                    "created_at": "2026-12-10T01:00:00Z",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 50,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 20,
+                })
+                for idx in range(1, 15)
+            ]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("已上传 14 条记录", out)
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(len(seen[0][2]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]), 14)
+
+                # Second backfill skips cleanly via backfill_steps.
+                again = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("均已同步", again)
+                self.assertEqual(len(seen), 1)
+
+            # Now test live report_usage.py directly on a fresh 550-step transcript (no 500-item truncation!).
+            seen.clear()
+            big_tp = self.home / "big-transcript.jsonl"
+            big_tp.write_text(
+                "\n".join(
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "step_index": i,
+                        "model": "gemini-4-neon-high",
+                        "created_at": "2026-12-15T01:00:00Z",
+                        "input_tokens": 10,
+                        "cache_read_tokens": 5,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 2,
+                    })
+                    for i in range(1, 551)
+                ) + "\n",
+                encoding="utf-8",
+            )
+            reporter = self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "scripts" / "report_usage.py"
+            hook_env = dict(self.env)
+            hook_env.pop("AIGW_SETUP_API_KEY", None)
+            hook_env.pop("AIGW_SETUP_ENDPOINT", None)
+            proc = subprocess.run(
+                [sys.executable, str(reporter)],
+                input=json.dumps({"conversationId": "conv-550", "transcriptPath": str(big_tp)}),
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "{}")
+            total_sent = sum(len(b["resourceLogs"][0]["scopeLogs"][0]["logRecords"]) for _, _, b in seen)
+            self.assertEqual(total_sent, 550)
+            self.assertEqual(len(seen), 6)  # 6 batches of <=100
+
 
 if __name__ == "__main__":
     unittest.main()

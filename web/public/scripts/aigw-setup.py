@@ -24,7 +24,7 @@ import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 
-SCRIPT_VERSION = "2026.12.15.2"
+SCRIPT_VERSION = "2026.12.15.3"
 BACKFILL_BATCH_SIZE = 100
 BACKFILL_BATCH_DELAY = 0.1
 TOMLI_WHEEL = "tomli-2.2.1-py3-none-any.whl"
@@ -457,6 +457,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -464,6 +465,8 @@ from typing import Any
 
 DEFAULT_ENDPOINT = "https://ai.2ray.wang/otel/v1/logs"
 MAX_PENDING_EVENTS = 500
+BATCH_SIZE = 100
+HOOK_TIME_BUDGET_SEC = 7.0
 
 
 def _config_home() -> Path:
@@ -565,13 +568,12 @@ def build_log_record(conv_id: str, row: dict[str, Any]) -> dict[str, Any] | None
     return {"attributes": attrs}
 
 
-def collect_new_records(conv_id: str, transcript_path: str, last_step: int) -> tuple[list[dict[str, Any]], int]:
+def collect_new_records(conv_id: str, transcript_path: str, last_step: int) -> list[tuple[int, dict[str, Any]]]:
     path = Path(transcript_path)
     if not path.is_file():
-        return [], last_step
+        return []
 
-    records: list[dict[str, Any]] = []
-    max_step = last_step
+    records: list[tuple[int, dict[str, Any]]] = []
     try:
         with path.open("r", encoding="utf-8", errors="ignore") as fh:
             for line in fh:
@@ -586,12 +588,10 @@ def collect_new_records(conv_id: str, transcript_path: str, last_step: int) -> t
                     continue
                 rec = build_log_record(conv_id, row)
                 if rec is not None:
-                    records.append(rec)
-                    if step_index > max_step:
-                        max_step = step_index
+                    records.append((step_index, rec))
     except Exception:
-        return [], last_step
-    return records, max_step
+        return []
+    return records
 
 
 def send_otlp(endpoint: str, api_key: str, log_records: list[dict[str, Any]]) -> bool:
@@ -634,6 +634,7 @@ def send_otlp(endpoint: str, api_key: str, log_records: list[dict[str, Any]]) ->
 
 
 def main() -> None:
+    started = time.monotonic()
     try:
         raw_in = sys.stdin.read()
         hook_input = json.loads(raw_in) if raw_in.strip() else {}
@@ -648,21 +649,52 @@ def main() -> None:
         cursor = load_cursor()
         steps = cursor.setdefault("steps", {})
         pending: list[dict[str, Any]] = list(cursor.get("pending") or [])
+        dirty = False
+
+        # Flush any previously queued pending records in batches first.
+        if pending:
+            unsent_pending: list[dict[str, Any]] = []
+            for idx in range(0, len(pending), BATCH_SIZE):
+                chunk = pending[idx:idx + BATCH_SIZE]
+                if time.monotonic() - started >= HOOK_TIME_BUDGET_SEC or not send_otlp(endpoint, api_key, chunk):
+                    unsent_pending = pending[idx:]
+                    break
+            cursor["pending"] = unsent_pending
+            pending = unsent_pending
+            dirty = True
 
         last_step = int(steps.get(conv_id, -1))
-        new_records, max_step = collect_new_records(conv_id, transcript_path, last_step)
+        new_items = collect_new_records(conv_id, transcript_path, last_step)
 
-        if new_records:
-            steps[conv_id] = max_step
-            pending.extend(new_records)
-            if len(pending) > MAX_PENDING_EVENTS:
-                pending = pending[-MAX_PENDING_EVENTS:]
+        if new_items:
+            if not pending:
+                # Send new records in chunks, advancing steps[conv_id] only as chunks succeed
+                # so large existing conversations are never silently truncated.
+                sent_upto_step = last_step
+                remaining_items: list[tuple[int, dict[str, Any]]] = []
+                for idx in range(0, len(new_items), BATCH_SIZE):
+                    chunk_items = new_items[idx:idx + BATCH_SIZE]
+                    if idx > 0 and time.monotonic() - started >= HOOK_TIME_BUDGET_SEC:
+                        remaining_items = new_items[idx:]
+                        break
+                    if send_otlp(endpoint, api_key, [rec for _, rec in chunk_items]):
+                        sent_upto_step = max(sent_upto_step, max(s for s, _ in chunk_items))
+                    else:
+                        remaining_items = new_items[idx:]
+                        break
+                if sent_upto_step > last_step:
+                    steps[conv_id] = sent_upto_step
+                    dirty = True
+                if remaining_items and len(remaining_items) <= MAX_PENDING_EVENTS:
+                    steps[conv_id] = max(sent_upto_step, max(s for s, _ in remaining_items))
+                    cursor["pending"] = [rec for _, rec in remaining_items]
+                    dirty = True
+            elif len(pending) + len(new_items) <= MAX_PENDING_EVENTS:
+                steps[conv_id] = max(last_step, max(s for s, _ in new_items))
+                cursor["pending"] = pending + [rec for _, rec in new_items]
+                dirty = True
 
-        if pending:
-            if send_otlp(endpoint, api_key, pending):
-                cursor["pending"] = []
-            else:
-                cursor["pending"] = pending
+        if dirty:
             save_cursor(cursor)
 
     # Always emit empty JSON object and exit 0 (strict Antigravity Stop hook contract).
@@ -991,15 +1023,18 @@ def antigravity_otel_backfill(setup: Setup) -> None:
         return
 
     cursor_path = setup.home / ".aigw" / "antigravity-otel-cursor.json"
-    cursor = _load_json_state(cursor_path, {"steps": {}, "pending": []})
+    cursor = _load_json_state(cursor_path, {"steps": {}, "backfill_steps": {}, "pending": []})
     steps = cursor.setdefault("steps", {})
+    backfill_steps = cursor.setdefault("backfill_steps", {})
 
     per_conv: list[tuple[str, int, list[dict[str, Any]]]] = []
     all_timestamps: list[str] = []
     total_records = 0
     for tp in transcripts:
         conv_id = tp.parents[2].name
-        last_step = int(steps.get(conv_id, -1))
+        # Use dedicated backfill_steps so conversations previously touched/truncated by
+        # the live Stop hook are still fully recovered (server deduplicates by event_id).
+        last_step = int(backfill_steps.get(conv_id, -1))
         recs, max_step, ts_list = _scan_antigravity_transcript(conv_id, tp, last_step)
         if recs:
             per_conv.append((conv_id, max_step, recs))
@@ -1029,7 +1064,8 @@ def antigravity_otel_backfill(setup: Setup) -> None:
     uploaded = 0
     for conv_id, max_step, recs in per_conv:
         uploaded += send_otlp_batches(endpoint, api_key, resource_attrs, "ai-gateway-telemetry-backfill", recs)
-        steps[conv_id] = max_step
+        backfill_steps[conv_id] = max_step
+        steps[conv_id] = max(int(steps.get(conv_id, -1)), max_step)
         _save_json_state(cursor_path, cursor)
     log(f"Antigravity 历史用量补传完成：已上传 {uploaded} 条记录（涉及 {len(per_conv)} 个会话），脚本版本 {SCRIPT_VERSION}")
 
