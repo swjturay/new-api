@@ -20,7 +20,10 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   AGENT_SETUP_REGISTRY,
+  buildAigwOtelDisableCommand,
+  buildAigwOtelSetupCommand,
   buildAigwSetupCommand,
+  buildMaskedAigwOtelSetupCommand,
   buildMaskedAigwSetupCommand,
   detectDefaultSetupOS,
   normalizeSetupSiteRoot,
@@ -171,5 +174,46 @@ describe('setup commands', () => {
     const masked = buildMaskedAigwSetupCommand({ ...input, models: undefined })
     expect(masked).toMatch(/'sk-••••••••' 'opencode' --yes$/)
     expect(masked).not.toMatch(/fragment|sk-key/)
+  })
+
+  it('builds OTel telemetry setup and disable commands without altering AGENT_SETUP_REGISTRY', () => {
+    expect(
+      buildAigwOtelSetupCommand({
+        siteRoot: 'https://ai.2ray.wang/v1/',
+        apiKey: 'sk-otel-123',
+        agentId: 'antigravity-otel',
+        os: 'unix',
+      })
+    ).toBe(
+      "curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 'https://ai.2ray.wang/scripts/aigw-setup.sh' | sh -s -- 'https://ai.2ray.wang' 'sk-otel-123' 'antigravity-otel' --yes"
+    )
+    expect(
+      buildMaskedAigwOtelSetupCommand({
+        siteRoot: 'https://ai.2ray.wang',
+        apiKey: 'sk-otel-123',
+        agentId: 'codex-otel',
+        os: 'windows',
+      })
+    ).toBe(
+      "& ([scriptblock]::Create((irm -UseBasicParsing -TimeoutSec 30 'https://ai.2ray.wang/scripts/aigw-setup.ps1'))) 'https://ai.2ray.wang' 'sk-••••••••' 'codex-otel' --yes"
+    )
+    expect(
+      buildAigwOtelDisableCommand({
+        siteRoot: 'https://ai.2ray.wang/v1/',
+        agentId: 'antigravity-otel',
+        os: 'unix',
+      })
+    ).toBe(
+      "curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 'https://ai.2ray.wang/scripts/aigw-setup.sh' | sh -s -- 'https://ai.2ray.wang' --agent 'antigravity-otel' --disable --yes"
+    )
+    expect(
+      buildAigwOtelDisableCommand({
+        siteRoot: 'https://ai.2ray.wang',
+        agentId: 'codex-otel',
+        os: 'windows',
+      })
+    ).toBe(
+      "& ([scriptblock]::Create((irm -UseBasicParsing -TimeoutSec 30 'https://ai.2ray.wang/scripts/aigw-setup.ps1'))) 'https://ai.2ray.wang' --agent 'codex-otel' --disable --yes"
+    )
   })
 })

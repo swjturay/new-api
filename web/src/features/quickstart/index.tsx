@@ -45,7 +45,10 @@ import { FaqSection } from './components/faq-section'
 import { StepConfigure } from './components/step-configure'
 import { StepInstall } from './components/step-install'
 import { StepStart } from './components/step-start'
+import { TelemetryOnlySection } from './components/telemetry-only-section'
 import type { QuickstartOS } from './types'
+
+type QuickstartMode = 'gateway' | 'telemetry'
 
 export function Quickstart() {
   const { t } = useTranslation()
@@ -54,6 +57,9 @@ export function Quickstart() {
   const search = useSearch({ from: '/quickstart/' })
   const { status } = useStatus()
 
+  const [mode, setMode] = useState<QuickstartMode>(() =>
+    search.mode === 'telemetry' ? 'telemetry' : 'gateway'
+  )
   const [selectedAgentId, setSelectedAgentId] = useState<string>(
     () => search.agent || 'codex'
   )
@@ -101,6 +107,11 @@ export function Quickstart() {
 
   const catalog = configQuery.data
   const agents = useMemo(() => catalog?.agents ?? [], [catalog?.agents])
+
+  // Sync URL ?mode=... when navigating directly to /quickstart?mode=telemetry
+  useEffect(() => {
+    setMode(search.mode === 'telemetry' ? 'telemetry' : 'gateway')
+  }, [search.mode])
 
   // Sync URL ?agent=... when navigating from homepage cards
   useEffect(() => {
@@ -176,6 +187,21 @@ export function Quickstart() {
   const endpoints = useMemo(() => resolveSetupEndpoints(status), [status])
   const siteRoot = endpoints[0]?.url || (typeof window !== 'undefined' ? window.location.origin : '')
 
+  const handleSelectMode = useCallback(
+    (nextMode: QuickstartMode) => {
+      setMode(nextMode)
+      navigate({
+        to: '/quickstart',
+        search:
+          nextMode === 'telemetry'
+            ? { mode: 'telemetry' }
+            : { agent: selectedAgentId },
+        replace: true,
+      })
+    },
+    [navigate, selectedAgentId]
+  )
+
   const handleSelectAgent = useCallback(
     (agentId: string) => {
       setSelectedAgentId(agentId)
@@ -244,6 +270,28 @@ export function Quickstart() {
   )
 
   const renderBody = () => {
+    if (mode === 'telemetry') {
+      return (
+        <TelemetryOnlySection
+          siteRoot={siteRoot}
+          tokens={tokens}
+          tokensLoading={tokensQuery.isLoading}
+          selectedToken={selectedToken}
+          resolvedApiKey={resolvedApiKey}
+          keyLoading={keyLoading}
+          keyLoadFailed={keyLoadFailed}
+          showKey={showKey}
+          creatingToken={creatingToken}
+          shellOS={inlineShellOS}
+          onSelectToken={setSelectedTokenId}
+          onCreateToken={handleCreateToken}
+          onToggleShowKey={() => setShowKey((prev) => !prev)}
+          onRetryKey={() => setKeyLoadAttempt((prev) => prev + 1)}
+          onChangeShellOS={setInlineShellOS}
+        />
+      )
+    }
+
     if (configQuery.isLoading) {
       return (
         <div className='space-y-5'>
@@ -318,21 +366,63 @@ export function Quickstart() {
       <PageTransition className='mx-auto w-full max-w-[980px] space-y-5 px-4 pt-20 pb-16 sm:px-6'>
         {/* Compact native New API page header */}
         <div className='flex flex-wrap items-end justify-between gap-3 pb-1'>
-          <div>
-            <h1 className='text-foreground text-2xl font-bold tracking-tight'>
-              {t('Quickstart')}
-            </h1>
-            <p className='text-muted-foreground mt-1 text-sm'>
-              {t(
-                'Choose an Agent client, install it via official sources, and configure your gateway in 3 steps.'
-              )}
+          <div className='space-y-1.5'>
+            <div className='flex flex-wrap items-center gap-3'>
+              <h1 className='text-foreground text-2xl font-bold tracking-tight'>
+                {t('Quickstart')}
+              </h1>
+              <div
+                role='tablist'
+                aria-label={t('Quickstart mode')}
+                className='bg-muted/60 inline-flex items-center rounded-lg border p-0.5'
+              >
+                <button
+                  type='button'
+                  role='tab'
+                  aria-selected={mode === 'gateway'}
+                  onClick={() => handleSelectMode('gateway')}
+                  className={
+                    mode === 'gateway'
+                      ? 'bg-background text-foreground rounded-md px-3 py-1 text-xs font-semibold shadow-xs transition-all'
+                      : 'text-muted-foreground hover:text-foreground rounded-md px-3 py-1 text-xs font-medium transition-all'
+                  }
+                >
+                  {t('Gateway Setup')}
+                </button>
+                <button
+                  type='button'
+                  role='tab'
+                  aria-selected={mode === 'telemetry'}
+                  onClick={() => handleSelectMode('telemetry')}
+                  className={
+                    mode === 'telemetry'
+                      ? 'bg-background text-foreground rounded-md px-3 py-1 text-xs font-semibold shadow-xs transition-all'
+                      : 'text-muted-foreground hover:text-foreground rounded-md px-3 py-1 text-xs font-medium transition-all'
+                  }
+                >
+                  {t('Usage Telemetry Only')}
+                </button>
+              </div>
+            </div>
+            <p className='text-muted-foreground text-sm'>
+              {mode === 'telemetry'
+                ? t(
+                    'Use your own Antigravity or Codex account directly and report token usage metadata only via OTel.'
+                  )
+                : t(
+                    'Choose an Agent client, install it via official sources, and configure your gateway in 3 steps.'
+                  )}
             </p>
           </div>
           {siteRoot && (
             <Badge variant='outline' className='gap-1.5 px-3 py-1 font-normal'>
-              <span className='text-muted-foreground'>{t('Gateway')}:</span>
+              <span className='text-muted-foreground'>
+                {mode === 'telemetry' ? t('OTel Endpoint') : t('Gateway')}:
+              </span>
               <code className='text-foreground font-mono text-xs'>
-                {siteRoot}/v1
+                {mode === 'telemetry'
+                  ? `${siteRoot}/otel/v1/logs`
+                  : `${siteRoot}/v1`}
               </code>
             </Badge>
           )}

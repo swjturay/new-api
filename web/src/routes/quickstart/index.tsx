@@ -25,6 +25,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 const quickstartSearchSchema = z.object({
   agent: z.string().optional().catch(undefined),
+  mode: z.enum(['gateway', 'telemetry']).optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/quickstart/')({

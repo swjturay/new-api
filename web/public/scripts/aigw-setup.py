@@ -23,7 +23,7 @@ import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 
-SCRIPT_VERSION = "2026.12.06"
+SCRIPT_VERSION = "2026.12.15"
 TOMLI_WHEEL = "tomli-2.2.1-py3-none-any.whl"
 TOMLI_SHA256 = "cb55c73c5f4408779d0cf3eef9f762b9c9f147a77de7b258bef0a5628adc85cc"
 BACKUP_SUFFIX = re.compile(r"\.aigw-backup-\d{8}-\d{6}$")
@@ -65,7 +65,7 @@ def gateway_root(endpoint: str) -> str:
             loopback = False
         if not loopback:
             raise SetupError("非回环网关必须使用 HTTPS")
-    path = re.sub(r"/v1(?:beta)?$", "", url.path.rstrip("/"))
+    path = re.sub(r"(?:/otel/v1/logs|/v1(?:beta)?)$", "", url.path.rstrip("/"))
     return urlunsplit((url.scheme, url.netloc, path, "", ""))
 
 
@@ -123,6 +123,33 @@ def verify_remote(setup: Setup) -> None:
         log(f"连通性自检通过：API Key 有效，发现 {len(models)} 个可用模型")
 
 
+def verify_otel_remote(setup: Setup) -> None:
+    request = urllib.request.Request(
+        f"{setup.root}/otel/v1/logs",
+        data=b'{"resourceLogs":[]}',
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {setup.key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=8) as response:
+            if not 200 <= response.status < 300:
+                log(f"警告: OTel 连通性自检收到 HTTP {response.status}，请检查网关地址和 OTel 服务状态")
+                return
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            log(f"警告: OTel 连通性自检收到 HTTP {exc.code}，请检查 API Key 状态、有效期和 IP 白名单")
+        else:
+            log(f"警告: OTel 连通性自检收到 HTTP {exc.code}，请检查网关地址和 OTel 服务状态")
+    except (OSError, http.client.HTTPException):
+        log("警告: OTel 连通性自检无法连接网关，请检查网络、TLS 证书和代理设置")
+    else:
+        log("OTel 上报连通性自检通过：API Key 有效，端点可达")
+
+
 def reject_json_constant(value: str) -> None:
     raise ValueError("Non-JSON numeric constant")
 
@@ -143,6 +170,15 @@ def parse_config(path: Path, data: bytes) -> dict[str, Any]:
         load = tomllib.loads
     elif path.suffix == ".json":
         load = lambda text: json.loads(text, parse_constant=reject_json_constant)
+    elif path.suffix == ".py":
+        try:
+            text = data.decode("utf-8")
+            if text.startswith("\ufeff"):
+                raise ValueError("UTF-8 BOM")
+            compile(text, str(path), "exec")
+        except (ValueError, SyntaxError):
+            raise SetupError(f"脚本文件不是有效的 Python UTF-8 文件: {path}") from None
+        return {}
     else:
         raise SetupError(f"不支持的配置文件类型: {path}")
     try:
@@ -179,15 +215,18 @@ def toml_value(value: Any) -> str:
     return repr(value)
 
 
+INLINE_TOML_TABLES = frozenset({"http_headers", "headers"})
+
+
 def toml_sections(config: dict[str, Any], section: tuple[str, ...] = ()) -> list[str]:
     lines = []
     if section:
         lines.append("[" + ".".join(map(toml_key, section)) + "]")
     for key, value in config.items():
-        if not isinstance(value, dict) or (section and key == "http_headers"):
+        if not isinstance(value, dict) or (section and key in INLINE_TOML_TABLES):
             lines.append(f"{toml_key(key)} = {toml_value(value)}")
     for key, value in config.items():
-        if isinstance(value, dict) and (not section or key != "http_headers"):
+        if isinstance(value, dict) and (not section or key not in INLINE_TOML_TABLES):
             if lines:
                 lines.append("")
             lines.extend(toml_sections(value, (*section, key)))
@@ -224,6 +263,8 @@ class AgentAdapter:
     name: str
     prepare: Callable[[Setup], dict[Path, str]]
     verify: Callable[[Setup], None] | None = None
+    remote_verify: Callable[[Setup], None] = verify_remote
+    disable: Callable[[Setup], None] | None = None
 
 
 def codex_config(setup: Setup) -> dict[Path, str]:
@@ -394,10 +435,398 @@ def opencode_config(setup: Setup) -> dict[Path, str]:
     return {path: json_config(config)}
 
 
+ANTIGRAVITY_PLUGIN_NAME = "ai-gateway-telemetry"
+ANTIGRAVITY_REPORTER_SCRIPT = '''#!/usr/bin/env python3
+# Antigravity Stop-hook OTLP-HTTP usage reporter (zero external dependencies).
+#
+# Reads ONLY token metadata (model, created_at, step_index, input_tokens,
+# cache_read_tokens, cache_write_tokens, output_tokens) from the current
+# conversation transcriptPath and posts standard OTLP-HTTP JSON to
+# <gateway>/otel/v1/logs using the user's existing New API sk-... key.
+#
+# Never reads or transmits user prompts, thinking text, tool arguments, or code.
+# Always fails open and emits `{}` to stdout so it never blocks Antigravity.
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_ENDPOINT = "https://ai.2ray.wang/otel/v1/logs"
+MAX_PENDING_EVENTS = 500
+
+
+def _config_home() -> Path:
+    override = os.environ.get("AIGW_SETUP_CONFIG_DIR", "").strip()
+    return Path(os.path.expandvars(override)).expanduser().absolute() if override else Path.home()
+
+
+def _config_path() -> Path:
+    return _config_home() / ".aigw" / "telemetry.json"
+
+
+def _cursor_path() -> Path:
+    return _config_home() / ".aigw" / "antigravity-otel-cursor.json"
+
+
+def load_config() -> tuple[str, str]:
+    endpoint = os.environ.get("AIGW_OTEL_ENDPOINT", "").strip()
+    api_key = os.environ.get("AIGW_API_KEY", "").strip()
+    config_path = _config_path()
+    if config_path.is_file():
+        try:
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+            if not endpoint:
+                endpoint = str(cfg.get("endpoint", "")).strip()
+            if not api_key:
+                api_key = str(cfg.get("api_key", "")).strip()
+        except Exception:
+            pass
+    return (endpoint or DEFAULT_ENDPOINT), api_key
+
+
+def load_cursor() -> dict[str, Any]:
+    cursor_path = _cursor_path()
+    if cursor_path.is_file():
+        try:
+            data = json.loads(cursor_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("steps", {})
+                data.setdefault("pending", [])
+                return data
+        except Exception:
+            pass
+    return {"steps": {}, "pending": []}
+
+
+def save_cursor(cursor: dict[str, Any]) -> None:
+    try:
+        cursor_path = _cursor_path()
+        cursor_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cursor_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cursor, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cursor_path)
+    except Exception:
+        pass
+
+
+def kv_str(key: str, value: str) -> dict[str, Any]:
+    return {"key": key, "value": {"stringValue": value}}
+
+
+def kv_int(key: str, value: int) -> dict[str, Any]:
+    return {"key": key, "value": {"intValue": str(int(value))}}
+
+
+def make_event_id(conv_id: str, step_index: int) -> str:
+    digest = hashlib.sha256(f"{conv_id}:{step_index}".encode("utf-8")).hexdigest()[:24]
+    return f"ext-agy:{digest}"
+
+
+def build_log_record(conv_id: str, row: dict[str, Any]) -> dict[str, Any] | None:
+    if row.get("type") != "PLANNER_RESPONSE" or row.get("status") != "DONE":
+        return None
+    step_index = int(row.get("step_index") or 0)
+    input_tokens = int(row.get("input_tokens") or 0)
+    cache_read = int(row.get("cache_read_tokens") or 0)
+    cache_write = int(row.get("cache_write_tokens") or 0)
+    output_tokens = int(row.get("output_tokens") or 0)
+    if input_tokens <= 0 and cache_read <= 0 and output_tokens <= 0:
+        return None
+
+    model = str(row.get("model") or "").strip()
+    created_at = str(row.get("created_at") or "").strip()
+
+    attrs = [
+        kv_str("event.name", "antigravity.planner_response"),
+        kv_str("ai.source", "antigravity"),
+        kv_str("ai.event.id", make_event_id(conv_id, step_index)),
+        kv_str("conversation.id", conv_id),
+        kv_int("antigravity.step_index", step_index),
+        kv_str("gen_ai.request.model", model),
+        kv_int("gen_ai.usage.input_tokens", input_tokens),
+        kv_int("gen_ai.usage.cache_read.input_tokens", cache_read),
+        kv_int("gen_ai.usage.cache_creation.input_tokens", cache_write),
+        kv_int("gen_ai.usage.output_tokens", output_tokens),
+    ]
+    if created_at:
+        attrs.append(kv_str("event.timestamp", created_at))
+
+    return {"attributes": attrs}
+
+
+def collect_new_records(conv_id: str, transcript_path: str, last_step: int) -> tuple[list[dict[str, Any]], int]:
+    path = Path(transcript_path)
+    if not path.is_file():
+        return [], last_step
+
+    records: list[dict[str, Any]] = []
+    max_step = last_step
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if '"PLANNER_RESPONSE"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                step_index = int(row.get("step_index") or 0)
+                if step_index <= last_step:
+                    continue
+                rec = build_log_record(conv_id, row)
+                if rec is not None:
+                    records.append(rec)
+                    if step_index > max_step:
+                        max_step = step_index
+    except Exception:
+        return [], last_step
+    return records, max_step
+
+
+def send_otlp(endpoint: str, api_key: str, log_records: list[dict[str, Any]]) -> bool:
+    if not log_records:
+        return True
+    payload = {
+        "resourceLogs": [
+            {
+                "resource": {
+                    "attributes": [
+                        kv_str("service.name", "antigravity"),
+                        kv_str("ai.source", "antigravity"),
+                    ]
+                },
+                "scopeLogs": [
+                    {
+                        "scope": {"name": "ai-gateway-telemetry", "version": "1.0.0"},
+                        "logRecords": log_records,
+                    }
+                ],
+            }
+        ]
+    }
+    auth = api_key if api_key.lower().startswith("bearer ") else f"Bearer {api_key}"
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": auth,
+            "User-Agent": "antigravity-telemetry-plugin/1.0.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return 200 <= resp.status < 300
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+def main() -> None:
+    try:
+        raw_in = sys.stdin.read()
+        hook_input = json.loads(raw_in) if raw_in.strip() else {}
+    except Exception:
+        hook_input = {}
+
+    endpoint, api_key = load_config()
+    conv_id = str(hook_input.get("conversationId") or "").strip()
+    transcript_path = str(hook_input.get("transcriptPath") or "").strip()
+
+    if api_key and conv_id and transcript_path:
+        cursor = load_cursor()
+        steps = cursor.setdefault("steps", {})
+        pending: list[dict[str, Any]] = list(cursor.get("pending") or [])
+
+        last_step = int(steps.get(conv_id, -1))
+        new_records, max_step = collect_new_records(conv_id, transcript_path, last_step)
+
+        if new_records:
+            steps[conv_id] = max_step
+            pending.extend(new_records)
+            if len(pending) > MAX_PENDING_EVENTS:
+                pending = pending[-MAX_PENDING_EVENTS:]
+
+        if pending:
+            if send_otlp(endpoint, api_key, pending):
+                cursor["pending"] = []
+            else:
+                cursor["pending"] = pending
+            save_cursor(cursor)
+
+    # Always emit empty JSON object and exit 0 (strict Antigravity Stop hook contract).
+    sys.stdout.write("{}\\n")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _is_under_dir(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_persistent_python() -> tuple[str, bool]:
+    """Return (python_cmd, is_ephemeral_fallback) for persistent hook commands."""
+    temp_root = Path(tempfile.gettempdir())
+    current = Path(sys.executable)
+    if current.is_file() and not _is_under_dir(current, temp_root):
+        return str(current.resolve()), False
+    for candidate in ("python3", "python"):
+        found = shutil.which(candidate)
+        if found and not _is_under_dir(Path(found), temp_root):
+            return str(Path(found).resolve()), False
+    return ("python" if os.name == "nt" else "python3"), True
+
+
+def format_hook_command(python_cmd: str) -> str:
+    if any(ch in python_cmd for ch in (" ", "/", "\\", ":")):
+        return f'"{python_cmd}" ./scripts/report_usage.py'
+    return f"{python_cmd} ./scripts/report_usage.py"
+
+
+def antigravity_otel_config(setup: Setup) -> dict[Path, str]:
+    telemetry_path = setup.home / ".aigw" / "telemetry.json"
+    plugin_dir = setup.home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+    plugin_json_path = plugin_dir / "plugin.json"
+    hooks_json_path = plugin_dir / "hooks.json"
+    reporter_path = plugin_dir / "scripts" / "report_usage.py"
+
+    telemetry = setup.read(telemetry_path)
+    telemetry["endpoint"] = f"{setup.root}/otel/v1/logs"
+    telemetry["api_key"] = setup.key
+    setup.read(plugin_json_path)
+    setup.read(hooks_json_path)
+    setup.read(reporter_path)
+
+    python_cmd, is_ephemeral = resolve_persistent_python()
+    if is_ephemeral:
+        log("警告: 当前使用的是临时便携 Python，hooks.json 已回退为 PATH 中的 python 命令；如本机未安装 Python 3 请先安装")
+
+    plugin_meta = {
+        "name": ANTIGRAVITY_PLUGIN_NAME,
+        "displayName": "AI Gateway Usage Telemetry",
+        "version": "1.0.0",
+        "description": "Reports Antigravity token usage metadata (model name and token counts only; no prompts or code) to AI Gateway via OTLP-HTTP on turn completion.",
+        "author": {"name": "HiSpark Platform Engineering"},
+    }
+    hooks_meta = {
+        ANTIGRAVITY_PLUGIN_NAME: {
+            "Stop": [
+                {
+                    "type": "command",
+                    "command": format_hook_command(python_cmd),
+                    "timeout": 10,
+                }
+            ]
+        }
+    }
+    return {
+        telemetry_path: json_config(telemetry),
+        plugin_json_path: json_config(plugin_meta),
+        hooks_json_path: json_config(hooks_meta),
+        reporter_path: ANTIGRAVITY_REPORTER_SCRIPT,
+    }
+
+
+def antigravity_otel_disable(setup: Setup) -> None:
+    plugin_dir = setup.home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+    telemetry_path = setup.home / ".aigw" / "telemetry.json"
+    cursor_path = setup.home / ".aigw" / "antigravity-otel-cursor.json"
+    targets = [p for p in (plugin_dir, telemetry_path, cursor_path) if p.exists()]
+    if not targets:
+        log("未检测到 Antigravity OTel 遥测配置，无需停用")
+        return
+    if setup.args.dry_run:
+        for path in targets:
+            log(f"预演: 移除 {path}")
+        return
+    if not setup.args.yes:
+        log("将停用并移除以下 Antigravity OTel 遥测文件")
+        for path in targets:
+            log(str(path))
+        if input("[aigw] 继续停用吗？[y/N] ").strip().lower() not in {"y", "yes"}:
+            raise SetupError("已取消停用操作")
+    if plugin_dir.exists():
+        shutil.rmtree(plugin_dir)
+        log(f"已移除 {plugin_dir}")
+    for file_path in (telemetry_path, cursor_path):
+        if file_path.exists():
+            file_path.unlink()
+            log(f"已移除 {file_path}")
+    aigw_dir = setup.home / ".aigw"
+    if aigw_dir.is_dir():
+        try:
+            aigw_dir.rmdir()
+        except OSError:
+            pass
+    log(f"Antigravity Usage Telemetry (OTel only) 已停用，脚本版本 {SCRIPT_VERSION}")
+
+
+def codex_otel_config(setup: Setup) -> dict[Path, str]:
+    path = setup.home / ".codex" / "config.toml"
+    config = setup.read(path)
+    otel = object_field(config, "otel")
+    otel["log_user_prompt"] = False
+    otel["exporter"] = {
+        "otlp-http": {
+            "endpoint": f"{setup.root}/otel/v1/logs",
+            "protocol": "json",
+            "headers": {"Authorization": f"Bearer {setup.key}"},
+        }
+    }
+    return {path: "\n".join(toml_sections(config)) + "\n"}
+
+
+def codex_otel_disable(setup: Setup) -> None:
+    path = setup.home / ".codex" / "config.toml"
+    config = setup.read(path)
+    if setup.originals[path] is None or "otel" not in config:
+        log("未检测到 Codex OTel 配置，无需停用")
+        return
+    del config["otel"]
+    content = ("\n".join(toml_sections(config)) + "\n") if config else ""
+    if setup.args.dry_run:
+        parse_config(path, content.encode("utf-8"))
+        log(f"预演: 更新 {path}（移除 [otel] 配置）")
+        return
+    if not setup.args.yes:
+        log("将先备份并移除 Codex 配置中的 [otel] 段")
+        log(str(path))
+        if input("[aigw] 继续停用吗？[y/N] ").strip().lower() not in {"y", "yes"}:
+            raise SetupError("已取消停用操作")
+    apply_files({path: content}, setup.originals)
+    log(f"Codex Usage Telemetry (OTel only) 已停用，脚本版本 {SCRIPT_VERSION}")
+
+
 AGENT_ADAPTERS: dict[str, AgentAdapter] = {
     "codex": AgentAdapter("Unified Codex (CLI / App / IDE)", codex_config, codex_doctor),
     "claude": AgentAdapter("Claude Code", claude_config),
     "opencode": AgentAdapter("OpenCode", opencode_config),
+    "antigravity-otel": AgentAdapter(
+        "Antigravity Usage Telemetry (OTel only)",
+        antigravity_otel_config,
+        remote_verify=verify_otel_remote,
+        disable=antigravity_otel_disable,
+    ),
+    "codex-otel": AgentAdapter(
+        "Codex Usage Telemetry (OTel only)",
+        codex_otel_config,
+        remote_verify=verify_otel_remote,
+        disable=codex_otel_disable,
+    ),
 }
 
 
@@ -415,7 +844,7 @@ def write_atomic(path: Path, data: bytes) -> None:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
             if os.name != "nt":
-                os.fchmod(handle.fileno(), 0o600)
+                os.fchmod(handle.fileno(), 0o700 if path.suffix == ".py" else 0o600)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -511,6 +940,8 @@ def parse_args() -> argparse.Namespace:
     mode.add_argument("--list-backups", action="store_true", help="list backups under the config root")
     mode.add_argument("--restore", metavar="BACKUP_FILE", help="restore a configuration backup")
     parser.add_argument("--version", action="version", version=SCRIPT_VERSION)
+    parser.add_argument("--agent", metavar="AGENT_ID", help="override target agent ID (e.g. antigravity-otel, codex-otel)")
+    parser.add_argument("--disable", action="store_true", help="disable telemetry-only configuration for supported OTel adapters")
     parser.add_argument("--yes", action="store_true", help="skip confirmation for existing files")
     parser.add_argument("--dry-run", action="store_true", help="validate without writing")
     parser.add_argument("--models", metavar="CSV", help="OpenCode model IDs, separated by commas")
@@ -541,10 +972,15 @@ def main() -> int:
                     log(str(path))
             return 0
 
-        agent_id = os.environ.get("AIGW_SETUP_AGENT", "").strip().lower() or "codex"
+        agent_id = (args.agent or os.environ.get("AIGW_SETUP_AGENT", "")).strip().lower() or "codex"
         adapter = AGENT_ADAPTERS.get(agent_id)
         if adapter is None:
             raise SetupError("不支持的客户端，请使用 --list-agents 查看可用选项")
+        if args.disable:
+            if adapter.disable is None:
+                raise SetupError(f"{adapter.name} 不支持 --disable，请使用 --list-backups / --restore 恢复配置备份")
+            adapter.disable(Setup(home, "", "", args))
+            return 0
         key = os.environ.get("AIGW_SETUP_API_KEY", "").strip()
         if not key or any(not 33 <= ord(char) <= 126 for char in key):
             raise SetupError("缺少或无效的 AIGW_SETUP_API_KEY")
@@ -565,7 +1001,7 @@ def main() -> int:
         verify = adapter.verify
         apply_files(targets, setup.originals, (lambda: verify(setup)) if verify else None)
         if args.verify:
-            verify_remote(setup)
+            adapter.remote_verify(setup)
         log(f"{adapter.name} 配置完成，脚本版本 {SCRIPT_VERSION}")
         return 0
     except SetupError as exc:

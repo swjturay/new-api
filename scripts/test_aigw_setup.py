@@ -123,6 +123,51 @@ class SetupTests(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    @contextlib.contextmanager
+    def otel_server(self, status=200):
+        seen = []
+        payload = b"{}" if status == 200 else json.dumps({"error": API_KEY}).encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                seen.append((self.path, self.headers.get("Authorization"), json.loads(body.decode("utf-8"))))
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        except PermissionError as exc:
+            if exc.errno not in {errno.EACCES, errno.EPERM}:
+                raise
+            def respond(_, request):
+                body = request.data or b"{}"
+                seen.append((request.selector, request.get_header("Authorization"), json.loads(body.decode("utf-8"))))
+                headers = Message()
+                response = addinfourl(io.BytesIO(payload), headers, request.full_url, status)
+                response.msg = "Mock OTel response"
+                return response
+
+            with mock.patch.object(urllib.request.HTTPHandler, "http_open", respond):
+                yield "http://127.0.0.1:1", seen
+            return
+
+        with server:
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            worker.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}", seen
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_codex_default_sse_and_model_priority(self):
         self.codex.parent.mkdir()
         self.codex.write_text(
@@ -312,7 +357,10 @@ class SetupTests(unittest.TestCase):
 
     def test_list_agents_and_dry_run(self):
         output = self.run_setup("--list-agents", credentials=False)
-        self.assertEqual(re.findall(r"^\[aigw\] (\w+)\t", output, re.M), ["codex", "claude", "opencode"])
+        self.assertEqual(
+            re.findall(r"^\[aigw\] ([\w-]+)\t", output, re.M),
+            ["codex", "claude", "opencode", "antigravity-otel", "codex-otel"],
+        )
         with mock.patch.object(setup, "request_models", side_effect=AssertionError("unexpected verification")):
             output = self.run_setup("--dry-run", "--verify", agent="claude")
         self.assertIn("预演", output)
@@ -584,6 +632,193 @@ class SetupTests(unittest.TestCase):
         self.assertGreater(huawei, 0)
         self.assertGreater(npmmirror, huawei)
         self.assertGreater(official, npmmirror)
+
+    def test_antigravity_otel_enable_report_and_disable(self):
+        telemetry = self.home / ".aigw" / "telemetry.json"
+        plugin_dir = self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry"
+        plugin_json = plugin_dir / "plugin.json"
+        hooks_json = plugin_dir / "hooks.json"
+        reporter = plugin_dir / "scripts" / "report_usage.py"
+
+        with self.otel_server(status=200) as (root, seen):
+            output = self.run_setup("--yes", agent="antigravity-otel", endpoint=root + "/otel/v1/logs")
+            self.assertIn("OTel 上报连通性自检通过", output)
+            self.assertEqual(seen, [("/otel/v1/logs", f"Bearer {API_KEY}", {"resourceLogs": []})])
+            self.assertEqual(self.config(telemetry), {
+                "endpoint": f"{root}/otel/v1/logs",
+                "api_key": API_KEY,
+            })
+            self.assertEqual(self.config(plugin_json)["name"], "ai-gateway-telemetry")
+            hooks = self.config(hooks_json)
+            hook_cmd = hooks["ai-gateway-telemetry"]["Stop"][0]["command"]
+            self.assertIn("./scripts/report_usage.py", hook_cmd)
+            self.assertTrue(reporter.is_file())
+            if os.name != "nt":
+                self.assertEqual(reporter.stat().st_mode & 0o777, 0o700)
+
+            # Execute installed reporter against a mock transcript JSONL.
+            transcript = self.home / "transcript.jsonl"
+            transcript.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": 3,
+                    "model": "claude-opus-4-6-thinking",
+                    "created_at": "2026-12-15T01:02:03Z",
+                    "input_tokens": 120,
+                    "cache_read_tokens": 40,
+                    "cache_write_tokens": 10,
+                    "output_tokens": 55,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            hook_env = dict(self.env)
+            hook_env.pop("AIGW_SETUP_API_KEY", None)
+            hook_env.pop("AIGW_SETUP_ENDPOINT", None)
+            proc = subprocess.run(
+                [sys.executable, str(reporter)],
+                input=json.dumps({"conversationId": "conv-123", "transcriptPath": str(transcript)}),
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "{}")
+            self.assertEqual(len(seen), 2)
+            path, auth, body = seen[1]
+            self.assertEqual(path, "/otel/v1/logs")
+            self.assertEqual(auth, f"Bearer {API_KEY}")
+            attrs = {
+                a["key"]: next(iter(a["value"].values()))
+                for a in body["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]
+            }
+            self.assertEqual(attrs["gen_ai.request.model"], "claude-opus-4-6-thinking")
+            self.assertEqual(attrs["gen_ai.usage.input_tokens"], "120")
+            self.assertEqual(attrs["gen_ai.usage.output_tokens"], "55")
+
+        # Dry-run disable keeps everything untouched.
+        dry = self.run_setup("--agent", "antigravity-otel", "--disable", "--dry-run", credentials=False)
+        self.assertIn("预演: 移除", dry)
+        self.assertTrue(plugin_dir.is_dir())
+        self.assertTrue(telemetry.is_file())
+
+        # Actual disable removes plugin, telemetry.json, cursor, and empty .aigw dir.
+        disabled = self.run_setup("--agent", "antigravity-otel", "--disable", "--yes", credentials=False)
+        self.assertIn("已停用", disabled)
+        self.assertFalse(plugin_dir.exists())
+        self.assertFalse(telemetry.exists())
+        self.assertFalse((self.home / ".aigw").exists())
+
+        # Second disable is idempotent.
+        again = self.run_setup("--agent", "antigravity-otel", "--disable", "--yes", credentials=False)
+        self.assertIn("无需停用", again)
+
+    def test_antigravity_otel_ephemeral_python_fallback(self):
+        fake_tmp_python = Path(tempfile.gettempdir()) / "aigw-setup-temp" / "python.exe"
+        with mock.patch.object(setup.sys, "executable", str(fake_tmp_python)), \
+                mock.patch.object(setup.shutil, "which", return_value=None):
+            output = self.run_setup("--yes", "--skip-verify", agent="antigravity-otel")
+        self.assertIn("临时便携 Python", output)
+        hooks = self.config(self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "hooks.json")
+        cmd = hooks["ai-gateway-telemetry"]["Stop"][0]["command"]
+        self.assertIn("./scripts/report_usage.py", cmd)
+        self.assertNotIn("aigw-setup-temp", cmd)
+
+    def test_codex_otel_enable_preserves_existing_provider_and_disable(self):
+        self.codex.parent.mkdir()
+        self.codex.write_text(
+            'model = "o3-personal"\n'
+            'model_provider = "personal"\n'
+            '[model_providers.personal]\n'
+            'name = "Personal"\n'
+            'base_url = "https://api.openai.com/v1"\n'
+            '[profiles.custom]\n'
+            'model = "保留"\n',
+            encoding="utf-8",
+        )
+        self.auth.write_text('{"OPENAI_API_KEY": "personal-key"}\n', encoding="utf-8")
+
+        with self.otel_server(status=200) as (root, seen):
+            output = self.run_setup("--yes", agent="codex-otel", endpoint=root + "/v1/")
+        self.assertIn("OTel 上报连通性自检通过", output)
+        self.assertEqual(seen, [("/otel/v1/logs", f"Bearer {API_KEY}", {"resourceLogs": []})])
+
+        config = self.config(self.codex)
+        self.assertEqual(config["model"], "o3-personal")
+        self.assertEqual(config["model_provider"], "personal")
+        self.assertEqual(config["model_providers"]["personal"]["base_url"], "https://api.openai.com/v1")
+        self.assertEqual(config["profiles"]["custom"]["model"], "保留")
+        self.assertEqual(config["otel"], {
+            "log_user_prompt": False,
+            "exporter": {
+                "otlp-http": {
+                    "endpoint": f"{root}/otel/v1/logs",
+                    "protocol": "json",
+                    "headers": {"Authorization": f"Bearer {API_KEY}"},
+                }
+            },
+        })
+        self.assertEqual(json.loads(self.auth.read_text(encoding="utf-8")), {"OPENAI_API_KEY": "personal-key"})
+
+        # Unauthorized check warns but keeps local config.
+        with self.otel_server(status=401) as (root, _):
+            warn = self.run_setup("--yes", agent="codex-otel", endpoint=root)
+        self.assertIn("HTTP 401", warn)
+        self.assertIn("otel", self.config(self.codex))
+
+        # Dry-run disable leaves [otel] intact.
+        dry = self.run_setup("--agent", "codex-otel", "--disable", "--dry-run", credentials=False)
+        self.assertIn("预演: 更新", dry)
+        self.assertIn("otel", self.config(self.codex))
+
+        # Disable removes only [otel] and creates a backup.
+        disabled = self.run_setup("--agent", "codex-otel", "--disable", "--yes", credentials=False)
+        self.assertIn("已停用", disabled)
+        after = self.config(self.codex)
+        self.assertNotIn("otel", after)
+        self.assertEqual(after["model"], "o3-personal")
+        self.assertEqual(after["model_provider"], "personal")
+        self.assertEqual(after["model_providers"]["personal"]["base_url"], "https://api.openai.com/v1")
+        self.assertEqual(after["profiles"]["custom"]["model"], "保留")
+
+        # Second disable is idempotent.
+        again = self.run_setup("--agent", "codex-otel", "--disable", "--yes", credentials=False)
+        self.assertIn("无需停用", again)
+
+    def test_disable_rejected_for_gateway_agents(self):
+        output = self.run_setup("--agent", "codex", "--disable", "--yes", credentials=False, code=1)
+        self.assertIn("不支持 --disable", output)
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell is unavailable on Windows")
+    def test_shell_forwards_agent_flag_for_disable_without_key(self):
+        self.run_setup("--yes", "--skip-verify", agent="antigravity-otel")
+        bin_dir = self.home / "disable-bin"
+        bin_dir.mkdir()
+        fake_curl = bin_dir / "curl"
+        fake_curl.write_text(
+            '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in --url) url=$2; shift ;; -o) target=$2; shift ;; esac\n'
+            '  shift\ndone\ncp "$AIGW_TEST_SCRIPTS/${url##*/}" "$target"\n',
+            encoding="utf-8",
+        )
+        fake_curl.chmod(0o700)
+        env = self.env.copy()
+        env.pop("AIGW_SETUP_API_KEY", None)
+        env.pop("AIGW_SETUP_ENDPOINT", None)
+        env.update(
+            PATH=str(bin_dir) + os.pathsep + env["PATH"],
+            AIGW_TEST_SCRIPTS=str(SCRIPT_DIR),
+        )
+        result = subprocess.run(
+            ["sh", str(SCRIPT_DIR / "aigw-setup.sh"), "https://gateway.example",
+             "--agent", "antigravity-otel", "--disable", "--yes"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        messages = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, messages)
+        self.assertIn("已停用", messages)
+        self.assertFalse((self.home / ".aigw" / "telemetry.json").exists())
 
 
 if __name__ == "__main__":
