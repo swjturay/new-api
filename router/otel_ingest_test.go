@@ -404,6 +404,170 @@ func TestOtelIngestAntigravityIdempotencyAndGzip(t *testing.T) {
 	assert.Equal(t, int64(1), logCount)
 }
 
+func TestOtelBackfillDeduplicatesAgainstLiveCodexAndHistoricalGateway(t *testing.T) {
+	engine, db := setupOtelTestEnv(t)
+	t.Setenv("OTEL_INTERNAL_TOKEN", "test-internal-secret")
+
+	user := model.User{
+		Username: "bob",
+		AffCode:  "bob1",
+		Group:    "解决方案开发与验证部004组",
+		Status:   common.UserStatusEnabled,
+		Quota:    30000,
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	// 1. Seed a real gateway consume log from 16 days ago (well outside Redis 10m TTL).
+	histGwTs := time.Date(2026, 11, 29, 8, 15, 10, 0, time.UTC)
+	require.NoError(t, db.Create(&model.Log{
+		UserId:           user.Id,
+		Username:         user.Username,
+		CreatedAt:        histGwTs.Unix(),
+		Type:             model.LogTypeConsume,
+		ModelName:        "gpt-6.3-astra",
+		PromptTokens:     5000,
+		CompletionTokens: 200,
+		Quota:            1234,
+		ChannelId:        60,
+		TokenId:          9,
+		Group:            user.Group,
+		RequestId:        "20261129-gw-hist-1",
+	}).Error)
+
+	// 2. First ingest a LIVE Codex OTLP turn at 2026-12-01T10:00:00.120Z (gets ext-otel:<hash>).
+	liveBatch := map[string]any{
+		"resourceLogs": []any{
+			map[string]any{
+				"resource": map[string]any{
+					"attributes": []any{
+						kvStr("service.name", "codex_exec"),
+						kvInt("ai.user.id", user.Id),
+						kvStr("ai.user.name", user.Username),
+						kvStr("ai.user.group", user.Group),
+						kvInt("ai.token.id", 9),
+						kvStr("ai.token.name", "codex-key"),
+					},
+				},
+				"scopeLogs": []any{
+					map[string]any{
+						"logRecords": []any{
+							map[string]any{
+								"attributes": []any{
+									kvStr("event.name", "codex.sse_event"),
+									kvStr("event.kind", "response.completed"),
+									kvStr("input_token_count", "8000"),
+									kvStr("output_token_count", "300"),
+									kvStr("cached_token_count", "4000"),
+									kvStr("model", "gpt-6.3-astra"),
+									kvStr("conversation.id", "sess-overlap-1"),
+									kvStr("event.timestamp", "2026-12-01T10:00:00.120Z"),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	sLive := postOtelIngest(t, engine, liveBatch, false)
+	assert.Equal(t, 1, sLive.Inserted)
+	assert.Equal(t, 1, sLive.BYOARecorded)
+
+	// 3. Now send a Codex BACKFILL batch containing:
+	//    a) The SAME turn as liveBatch with a 330ms later rollout timestamp & distinct ext-cdx event ID -> MUST deduplicate!
+	//    b) The 16-day-old gateway turn -> MUST be caught by DB gateway fallback (GatewaySkipped=1, BYOARecorded=0)!
+	//    c) A genuine 16-day-old BYOA turn -> MUST record with historical CreatedAt & historical QuotaData hour bucket!
+	histByoaTs := time.Date(2026, 11, 29, 9, 42, 15, 0, time.UTC)
+	backfillBatch := map[string]any{
+		"resourceLogs": []any{
+			map[string]any{
+				"resource": map[string]any{
+					"attributes": []any{
+						kvStr("service.name", "codex_cli"),
+						kvStr("ai.source", "codex_byoa"),
+						kvBool("ai.backfill", true),
+						kvInt("ai.user.id", user.Id),
+						kvStr("ai.user.name", user.Username),
+						kvStr("ai.user.group", user.Group),
+						kvInt("ai.token.id", 9),
+						kvStr("ai.token.name", "codex-key"),
+					},
+				},
+				"scopeLogs": []any{
+					map[string]any{
+						"logRecords": []any{
+							// a) Overlapping live turn with different ms timestamp & explicit ext-cdx ID
+							map[string]any{
+								"attributes": []any{
+									kvStr("event.name", "codex.sse_event"),
+									kvStr("event.kind", "response.completed"),
+									kvStr("ai.event.id", "ext-cdx:resp_overlap_001"),
+									kvStr("input_token_count", "8000"),
+									kvStr("output_token_count", "300"),
+									kvStr("cached_token_count", "4000"),
+									kvStr("model", "gpt-6.3-astra"),
+									kvStr("conversation.id", "sess-overlap-1"),
+									kvStr("event.timestamp", "2026-12-01T10:00:00.450Z"),
+								},
+							},
+							// b) Historical gateway turn from 16 days ago
+							map[string]any{
+								"attributes": []any{
+									kvStr("event.name", "codex.sse_event"),
+									kvStr("event.kind", "response.completed"),
+									kvStr("ai.event.id", "ext-cdx:resp_hist_gw_001"),
+									kvStr("input_token_count", "5000"),
+									kvStr("output_token_count", "200"),
+									kvStr("model", "aigw/gpt-6.3-astra"),
+									kvStr("conversation.id", "sess-gw-old"),
+									kvStr("event.timestamp", histGwTs.Add(2*time.Second).Format(time.RFC3339Nano)),
+								},
+							},
+							// c) Genuine historical BYOA turn from 16 days ago
+							map[string]any{
+								"attributes": []any{
+									kvStr("event.name", "codex.sse_event"),
+									kvStr("event.kind", "response.completed"),
+									kvStr("ai.event.id", "ext-cdx:resp_hist_byoa_001"),
+									kvStr("input_token_count", "3200"),
+									kvStr("output_token_count", "150"),
+									kvStr("cached_token_count", "1000"),
+									kvStr("model", "gpt-6.3-astra"),
+									kvStr("conversation.id", "sess-byoa-old"),
+									kvStr("event.timestamp", histByoaTs.Format(time.RFC3339Nano)),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	sBf := postOtelIngest(t, engine, backfillBatch, false)
+	assert.Equal(t, 3, sBf.Received)
+	assert.Equal(t, 1, sBf.Deduplicated)
+	assert.Equal(t, 2, sBf.Inserted)
+	assert.Equal(t, 1, sBf.GatewaySkipped)
+	assert.Equal(t, 1, sBf.BYOARecorded)
+	assert.Equal(t, 0, sBf.Errors)
+
+	// Verify logs table has 3 total rows: 1 original gateway + 1 live BYOA + 1 historical BYOA.
+	var logs []model.Log
+	require.NoError(t, db.Order("id asc").Find(&logs).Error)
+	require.Len(t, logs, 3)
+	assert.Equal(t, histByoaTs.Unix(), logs[2].CreatedAt)
+	assert.Equal(t, "ext-cdx:resp_hist_byoa_001", logs[2].RequestId)
+
+	// Verify historical QuotaData lands in exact historical hour bucket (09:00:00Z).
+	model.SaveQuotaDataCache()
+	expectedBucket := histByoaTs.Unix() - (histByoaTs.Unix() % 3600)
+	var qd model.QuotaData
+	require.NoError(t, db.Where("user_id = ? AND created_at = ?", user.Id, expectedBucket).First(&qd).Error)
+	assert.Equal(t, 1, qd.Count)
+	assert.Equal(t, 3350, qd.TokenUsed)
+}
+
 func postOtelIngest(t *testing.T, engine *gin.Engine, payload any, useGzip bool) service.OtelIngestSummary {
 	t.Helper()
 	raw, err := json.Marshal(payload)
@@ -444,6 +608,10 @@ func kvStr(k, v string) map[string]any {
 
 func kvInt(k string, v int) map[string]any {
 	return map[string]any{"key": k, "value": map[string]any{"intValue": v}}
+}
+
+func kvBool(k string, v bool) map[string]any {
+	return map[string]any{"key": k, "value": map[string]any{"boolValue": v}}
 }
 
 func mustJSON(t *testing.T, v any) string {

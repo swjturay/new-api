@@ -820,6 +820,136 @@ class SetupTests(unittest.TestCase):
         self.assertIn("已停用", messages)
         self.assertFalse((self.home / ".aigw" / "telemetry.json").exists())
 
+    def test_antigravity_otel_backfill_dry_run_upload_and_idempotent(self):
+        with self.otel_server(status=200) as (root, seen):
+            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+            for conv_id, step_ts in (("conv-active", "2026-11-28T01:00:00Z"), ("conv-archived", "2026-11-20T05:30:00Z")):
+                tp = self.home / ".gemini" / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+                tp.parent.mkdir(parents=True, exist_ok=True)
+                tp.write_text(
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "step_index": 5,
+                        "model": "gemini-4-pro-preview",
+                        "created_at": step_ts,
+                        "input_tokens": 200,
+                        "cache_read_tokens": 500,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 80,
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                dry = self.run_setup("--agent", "antigravity-otel", "--backfill", "--dry-run", credentials=False)
+                self.assertIn("预演: 扫描到 2 个 Antigravity 会话", dry)
+                self.assertIn("2 条待补传记录", dry)
+                self.assertEqual(seen, [])
+
+                out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("已上传 2 条记录", out)
+                self.assertEqual(len(seen), 2)
+                for path, auth, body in seen:
+                    self.assertEqual(path, "/otel/v1/logs")
+                    self.assertEqual(auth, f"Bearer {API_KEY}")
+                    res_attrs = {a["key"]: a["value"] for a in body["resourceLogs"][0]["resource"]["attributes"]}
+                    self.assertEqual(res_attrs["ai.backfill"], {"boolValue": True})
+
+                # Second backfill skips already-synced sessions via cursor.
+                again = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("均已同步", again)
+                self.assertEqual(len(seen), 2)
+
+    def test_codex_otel_backfill_prefers_token_usage_record_and_dedups_token_count(self):
+        with self.otel_server(status=200) as (root, seen):
+            self.run_setup("--yes", "--skip-verify", agent="codex-otel", endpoint=root)
+
+            # Session 1 (active): has both token_usage_record AND token_count -> must use token_usage_record only!
+            s1 = self.home / ".codex" / "sessions" / "2026" / "12" / "01" / "rollout-1.jsonl"
+            s1.parent.mkdir(parents=True, exist_ok=True)
+            s1.write_text(
+                "\n".join([
+                    json.dumps({"timestamp": "2026-12-01T01:00:00Z", "type": "session_meta", "payload": {"id": "sess-1"}}),
+                    json.dumps({"timestamp": "2026-12-01T01:00:01Z", "type": "turn_context", "payload": {"model": "aigw/gpt-6.3-astra", "effort": "high"}}),
+                    json.dumps({
+                        "timestamp": "2026-12-01T01:00:10Z",
+                        "ordinal": 3,
+                        "type": "token_usage_record",
+                        "payload": {
+                            "session_id": "sess-1",
+                            "response_id": "resp_abc",
+                            "usage": {"input_tokens": 1000, "cached_input_tokens": 400, "cache_write_input_tokens": 0, "output_tokens": 50, "reasoning_output_tokens": 10},
+                        },
+                    }),
+                    json.dumps({
+                        "timestamp": "2026-12-01T01:00:10Z",
+                        "type": "event_msg",
+                        "payload": {
+                            "type": "token_count",
+                            "info": {
+                                "last_token_usage": {"input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 50},
+                                "total_token_usage": {"input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 50, "total_tokens": 1050},
+                            },
+                        },
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            # Session 2 (archived): legacy token_count only, with 1 duplicate total_token_usage row -> must emit 1 record!
+            s2 = self.home / ".codex" / "archived_sessions" / "rollout-old.jsonl"
+            s2.parent.mkdir(parents=True, exist_ok=True)
+            tc_payload = {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {"input_tokens": 2000, "cached_input_tokens": 500, "output_tokens": 120},
+                    "total_token_usage": {"input_tokens": 2000, "cached_input_tokens": 500, "output_tokens": 120, "total_tokens": 2120},
+                },
+            }
+            s2.write_text(
+                "\n".join([
+                    json.dumps({"timestamp": "2026-11-25T02:00:00Z", "type": "session_meta", "payload": {"id": "sess-old"}}),
+                    json.dumps({"timestamp": "2026-11-25T02:00:01Z", "type": "turn_context", "payload": {"model": "gpt-6.2-sol"}}),
+                    json.dumps({"timestamp": "2026-11-25T02:00:05Z", "type": "event_msg", "payload": tc_payload}),
+                    json.dumps({"timestamp": "2026-11-25T02:00:06Z", "type": "event_msg", "payload": tc_payload}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                dry = self.run_setup("--agent", "codex-otel", "--backfill", "--dry-run", credentials=False)
+                self.assertIn("2 个 Codex 会话文件", dry)
+                self.assertIn("2 条待补传记录", dry)
+                self.assertEqual(seen, [])
+
+                out = self.run_setup("--agent", "codex-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("已上传 2 条记录", out)
+                self.assertEqual(len(seen), 2)
+                models_sent = []
+                for _, auth, body in seen:
+                    self.assertEqual(auth, f"Bearer {API_KEY}")
+                    rec = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+                    attrs = {a["key"]: next(iter(a["value"].values())) for a in rec["attributes"]}
+                    self.assertEqual(attrs["event.name"], "codex.sse_event")
+                    self.assertEqual(attrs["event.kind"], "response.completed")
+                    self.assertTrue(attrs["ai.event.id"].startswith("ext-cdx:"))
+                    models_sent.append(attrs["model"])
+                self.assertEqual(sorted(models_sent), ["aigw/gpt-6.3-astra", "gpt-6.2-sol"])
+
+                # Second run is a no-op via file line cursor.
+                again = self.run_setup("--agent", "codex-otel", "--backfill", "--yes", credentials=False)
+                self.assertIn("均已同步", again)
+                self.assertEqual(len(seen), 2)
+
+    def test_backfill_requires_existing_otel_config_and_rejects_gateway_agents(self):
+        err_agy = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False, code=1)
+        self.assertIn("请先执行一键开启命令", err_agy)
+        err_cdx = self.run_setup("--agent", "codex-otel", "--backfill", "--yes", credentials=False, code=1)
+        self.assertIn("请先执行一键开启命令", err_cdx)
+        err_gw = self.run_setup("--agent", "codex", "--backfill", "--yes", credentials=False, code=1)
+        self.assertIn("不支持 --backfill", err_gw)
+
 
 if __name__ == "__main__":
     unittest.main()

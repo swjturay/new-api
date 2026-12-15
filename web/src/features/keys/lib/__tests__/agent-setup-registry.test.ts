@@ -20,6 +20,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   AGENT_SETUP_REGISTRY,
+  buildAigwOtelBackfillCommand,
   buildAigwOtelDisableCommand,
   buildAigwOtelSetupCommand,
   buildAigwSetupCommand,
@@ -214,6 +215,24 @@ describe('setup commands', () => {
       })
     ).toBe(
       "& ([scriptblock]::Create((irm -UseBasicParsing -TimeoutSec 30 'https://ai.2ray.wang/scripts/aigw-setup.ps1'))) 'https://ai.2ray.wang' --agent 'codex-otel' --disable --yes"
+    )
+    expect(
+      buildAigwOtelBackfillCommand({
+        siteRoot: 'https://ai.2ray.wang/v1/',
+        agentId: 'antigravity-otel',
+        os: 'unix',
+      })
+    ).toBe(
+      "curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 'https://ai.2ray.wang/scripts/aigw-setup.sh' | sh -s -- 'https://ai.2ray.wang' --agent 'antigravity-otel' --backfill --yes"
+    )
+    expect(
+      buildAigwOtelBackfillCommand({
+        siteRoot: 'https://ai.2ray.wang',
+        agentId: 'codex-otel',
+        os: 'windows',
+      })
+    ).toBe(
+      "& ([scriptblock]::Create((irm -UseBasicParsing -TimeoutSec 30 'https://ai.2ray.wang/scripts/aigw-setup.ps1'))) 'https://ai.2ray.wang' --agent 'codex-otel' --backfill --yes"
     )
   })
 })

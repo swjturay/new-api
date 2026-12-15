@@ -64,9 +64,22 @@ describe('TelemetryOnlySection', () => {
     expect(screen.getByText(/'antigravity-otel' --yes/)).toBeInTheDocument()
     expect(screen.queryByText(/sk-secret-key-9999/)).not.toBeInTheDocument()
 
-    // Switching to Codex updates the command to codex-otel.
+    // Expanding backfill shows the keyless Antigravity backfill command.
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Backfill local historical usage \(optional\)/i,
+      })
+    )
+    expect(
+      screen.getByText(/--agent 'antigravity-otel' --backfill --yes/)
+    ).toBeInTheDocument()
+
+    // Switching to Codex updates both enable and backfill commands to codex-otel.
     fireEvent.click(codexButton)
     expect(screen.getByText(/'codex-otel' --yes/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/--agent 'codex-otel' --backfill --yes/)
+    ).toBeInTheDocument()
 
     // Expanding --disable shows the keyless disable command.
     fireEvent.click(

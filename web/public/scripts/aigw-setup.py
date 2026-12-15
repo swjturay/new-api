@@ -17,13 +17,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 
-SCRIPT_VERSION = "2026.12.15"
+SCRIPT_VERSION = "2026.12.15.2"
+BACKFILL_BATCH_SIZE = 100
+BACKFILL_BATCH_DELAY = 0.1
 TOMLI_WHEEL = "tomli-2.2.1-py3-none-any.whl"
 TOMLI_SHA256 = "cb55c73c5f4408779d0cf3eef9f762b9c9f147a77de7b258bef0a5628adc85cc"
 BACKUP_SUFFIX = re.compile(r"\.aigw-backup-\d{8}-\d{6}$")
@@ -265,6 +268,7 @@ class AgentAdapter:
     verify: Callable[[Setup], None] | None = None
     remote_verify: Callable[[Setup], None] = verify_remote
     disable: Callable[[Setup], None] | None = None
+    backfill: Callable[[Setup], None] | None = None
 
 
 def codex_config(setup: Setup) -> dict[Path, str]:
@@ -811,6 +815,462 @@ def codex_otel_disable(setup: Setup) -> None:
     log(f"Codex Usage Telemetry (OTel only) 已停用，脚本版本 {SCRIPT_VERSION}")
 
 
+def _otlp_kv_str(key: str, value: str) -> dict[str, Any]:
+    return {"key": key, "value": {"stringValue": value}}
+
+
+def _otlp_kv_int(key: str, value: int) -> dict[str, Any]:
+    return {"key": key, "value": {"intValue": str(int(value))}}
+
+
+def _otlp_kv_bool(key: str, value: bool) -> dict[str, Any]:
+    return {"key": key, "value": {"boolValue": bool(value)}}
+
+
+def _load_json_state(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return default
+
+
+def _save_json_state(path: Path, data: dict[str, Any]) -> None:
+    write_atomic(path, (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _normalize_otel_logs_endpoint(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        return ""
+    if value.rstrip("/").endswith("/otel/v1/logs"):
+        return value.rstrip("/")
+    return f"{gateway_root(value)}/otel/v1/logs"
+
+
+def send_otlp_batches(
+    endpoint: str,
+    api_key: str,
+    resource_attrs: list[dict[str, Any]],
+    scope_name: str,
+    records: list[dict[str, Any]],
+) -> int:
+    if not records:
+        return 0
+    auth = api_key if api_key.lower().startswith("bearer ") else f"Bearer {api_key}"
+    opener = urllib.request.build_opener(NoRedirect())
+    total_batches = (len(records) + BACKFILL_BATCH_SIZE - 1) // BACKFILL_BATCH_SIZE
+    sent = 0
+    for batch_idx in range(total_batches):
+        chunk = records[batch_idx * BACKFILL_BATCH_SIZE:(batch_idx + 1) * BACKFILL_BATCH_SIZE]
+        payload = {
+            "resourceLogs": [
+                {
+                    "resource": {"attributes": resource_attrs},
+                    "scopeLogs": [
+                        {
+                            "scope": {"name": scope_name, "version": SCRIPT_VERSION},
+                            "logRecords": chunk,
+                        }
+                    ],
+                }
+            ]
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        last_error: str | None = None
+        for attempt in range(3):
+            req = urllib.request.Request(
+                endpoint,
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Authorization": auth,
+                    "User-Agent": f"aigw-setup-backfill/{SCRIPT_VERSION}",
+                },
+                method="POST",
+            )
+            try:
+                with opener.open(req, timeout=20) as resp:
+                    if 200 <= resp.status < 300:
+                        last_error = None
+                        break
+                    last_error = f"HTTP {resp.status}"
+            except urllib.error.HTTPError as exc:
+                if exc.code in {401, 403}:
+                    raise SetupError(f"OTel 补传鉴权失败（HTTP {exc.code}），请检查 API Key 状态、有效期和 IP 白名单") from None
+                last_error = f"HTTP {exc.code}"
+            except (OSError, http.client.HTTPException):
+                last_error = "网络连接失败或超时"
+            if attempt < 2 and BACKFILL_BATCH_DELAY > 0:
+                time.sleep(min(1.0 * (attempt + 1), 3.0))
+        if last_error is not None:
+            raise SetupError(f"OTel 补传批次 {batch_idx + 1}/{total_batches} 失败：{last_error}")
+        sent += len(chunk)
+        if total_batches > 1 and ((batch_idx + 1) % 5 == 0 or batch_idx + 1 == total_batches):
+            log(f"补传进度: {sent}/{len(records)} 条（批次 {batch_idx + 1}/{total_batches}）")
+        if batch_idx + 1 < total_batches and BACKFILL_BATCH_DELAY > 0:
+            time.sleep(BACKFILL_BATCH_DELAY)
+    return sent
+
+
+def _resolve_antigravity_otel_creds(setup: Setup) -> tuple[str, str]:
+    telemetry_path = setup.home / ".aigw" / "telemetry.json"
+    endpoint = ""
+    api_key = ""
+    if telemetry_path.is_file():
+        cfg = setup.read(telemetry_path)
+        endpoint = str(cfg.get("endpoint") or "").strip()
+        api_key = str(cfg.get("api_key") or "").strip()
+    if not endpoint:
+        endpoint = os.environ.get("AIGW_SETUP_ENDPOINT", "").strip()
+    if not api_key:
+        api_key = os.environ.get("AIGW_SETUP_API_KEY", "").strip()
+    if not api_key or not endpoint:
+        raise SetupError("未检测到 Antigravity OTel 配置（~/.aigw/telemetry.json），请先执行一键开启命令")
+    return _normalize_otel_logs_endpoint(endpoint), api_key
+
+
+def _scan_antigravity_transcript(conv_id: str, path: Path, last_step: int) -> tuple[list[dict[str, Any]], int, list[str]]:
+    records: list[dict[str, Any]] = []
+    timestamps: list[str] = []
+    max_step = last_step
+    with path.open("r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            if '"PLANNER_RESPONSE"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            if row.get("type") != "PLANNER_RESPONSE" or row.get("status") != "DONE":
+                continue
+            step_index = int(row.get("step_index") or 0)
+            if step_index <= last_step:
+                continue
+            input_tokens = int(row.get("input_tokens") or 0)
+            cache_read = int(row.get("cache_read_tokens") or 0)
+            cache_write = int(row.get("cache_write_tokens") or 0)
+            output_tokens = int(row.get("output_tokens") or 0)
+            if input_tokens <= 0 and cache_read <= 0 and output_tokens <= 0:
+                continue
+            model = str(row.get("model") or "").strip()
+            created_at = str(row.get("created_at") or "").strip()
+            digest = hashlib.sha256(f"{conv_id}:{step_index}".encode("utf-8")).hexdigest()[:24]
+            attrs = [
+                _otlp_kv_str("event.name", "antigravity.planner_response"),
+                _otlp_kv_str("ai.source", "antigravity"),
+                _otlp_kv_str("ai.event.id", f"ext-agy:{digest}"),
+                _otlp_kv_bool("ai.backfill", True),
+                _otlp_kv_str("conversation.id", conv_id),
+                _otlp_kv_int("antigravity.step_index", step_index),
+                _otlp_kv_str("gen_ai.request.model", model),
+                _otlp_kv_int("gen_ai.usage.input_tokens", input_tokens),
+                _otlp_kv_int("gen_ai.usage.cache_read.input_tokens", cache_read),
+                _otlp_kv_int("gen_ai.usage.cache_creation.input_tokens", cache_write),
+                _otlp_kv_int("gen_ai.usage.output_tokens", output_tokens),
+            ]
+            if created_at:
+                attrs.append(_otlp_kv_str("event.timestamp", created_at))
+                timestamps.append(created_at)
+            records.append({"attributes": attrs})
+            if step_index > max_step:
+                max_step = step_index
+    return records, max_step, timestamps
+
+
+def antigravity_otel_backfill(setup: Setup) -> None:
+    endpoint, api_key = _resolve_antigravity_otel_creds(setup)
+    brain_dir = setup.home / ".gemini" / "antigravity" / "brain"
+    transcripts = sorted(brain_dir.glob("*/.system_generated/logs/transcript.jsonl")) if brain_dir.is_dir() else []
+    if not transcripts:
+        log("未在 ~/.gemini/antigravity/brain/ 发现任何历史会话日志，无需补传")
+        return
+
+    cursor_path = setup.home / ".aigw" / "antigravity-otel-cursor.json"
+    cursor = _load_json_state(cursor_path, {"steps": {}, "pending": []})
+    steps = cursor.setdefault("steps", {})
+
+    per_conv: list[tuple[str, int, list[dict[str, Any]]]] = []
+    all_timestamps: list[str] = []
+    total_records = 0
+    for tp in transcripts:
+        conv_id = tp.parents[2].name
+        last_step = int(steps.get(conv_id, -1))
+        recs, max_step, ts_list = _scan_antigravity_transcript(conv_id, tp, last_step)
+        if recs:
+            per_conv.append((conv_id, max_step, recs))
+            all_timestamps.extend(ts_list)
+            total_records += len(recs)
+
+    if total_records == 0:
+        log(f"所有本地 Antigravity 历史记录均已同步（共扫描 {len(transcripts)} 个会话，含已归档），无需重复补传")
+        return
+
+    time_range = f"{min(all_timestamps)} ~ {max(all_timestamps)}" if all_timestamps else "未知"
+    if setup.args.dry_run:
+        log(f"预演: 扫描到 {len(transcripts)} 个 Antigravity 会话（含已归档），其中 {len(per_conv)} 个会话有 {total_records} 条待补传记录（时间范围: {time_range}）")
+        return
+
+    if not setup.args.yes:
+        log(f"将向 {endpoint} 补传 {total_records} 条 Antigravity 历史用量记录（来自 {len(per_conv)} 个会话，时间范围: {time_range}；不扣余额、自动去重）")
+        if input("[aigw] 继续补传吗？[y/N] ").strip().lower() not in {"y", "yes"}:
+            raise SetupError("已取消历史补传")
+
+    resource_attrs = [
+        _otlp_kv_str("service.name", "antigravity"),
+        _otlp_kv_str("ai.source", "antigravity"),
+        _otlp_kv_bool("ai.backfill", True),
+    ]
+    log(f"开始补传 Antigravity 本地历史记录：{len(per_conv)} 个会话，共 {total_records} 条（时间范围: {time_range}）")
+    uploaded = 0
+    for conv_id, max_step, recs in per_conv:
+        uploaded += send_otlp_batches(endpoint, api_key, resource_attrs, "ai-gateway-telemetry-backfill", recs)
+        steps[conv_id] = max_step
+        _save_json_state(cursor_path, cursor)
+    log(f"Antigravity 历史用量补传完成：已上传 {uploaded} 条记录（涉及 {len(per_conv)} 个会话），脚本版本 {SCRIPT_VERSION}")
+
+
+def _resolve_codex_otel_creds(setup: Setup) -> tuple[str, str]:
+    path = setup.home / ".codex" / "config.toml"
+    endpoint = ""
+    api_key = ""
+    if path.is_file():
+        config = setup.read(path)
+        otel = config.get("otel") if isinstance(config.get("otel"), dict) else {}
+        exporter = otel.get("exporter") if isinstance(otel.get("exporter"), dict) else {}
+        otlp = exporter.get("otlp-http") if isinstance(exporter.get("otlp-http"), dict) else {}
+        endpoint = str(otlp.get("endpoint") or "").strip()
+        headers = otlp.get("headers") if isinstance(otlp.get("headers"), dict) else {}
+        for hk, hv in headers.items():
+            if hk.lower() == "authorization" and isinstance(hv, str) and hv.strip():
+                api_key = re.sub(r"(?i)^bearer\s+", "", hv.strip()).strip()
+                break
+    if not endpoint:
+        endpoint = os.environ.get("AIGW_SETUP_ENDPOINT", "").strip()
+    if not api_key:
+        api_key = os.environ.get("AIGW_SETUP_API_KEY", "").strip()
+    if not api_key or not endpoint:
+        raise SetupError("未检测到 Codex OTel 配置（~/.codex/config.toml [otel]），请先执行一键开启命令")
+    return _normalize_otel_logs_endpoint(endpoint), api_key
+
+
+def _make_codex_otlp_record(
+    *,
+    event_id: str,
+    session_id: str,
+    model: str,
+    effort: str,
+    timestamp: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    reasoning_tokens: int,
+) -> dict[str, Any]:
+    attrs = [
+        _otlp_kv_str("event.name", "codex.sse_event"),
+        _otlp_kv_str("event.kind", "response.completed"),
+        _otlp_kv_str("ai.source", "codex_byoa"),
+        _otlp_kv_str("ai.event.id", event_id),
+        _otlp_kv_bool("ai.backfill", True),
+        _otlp_kv_str("conversation.id", session_id),
+        _otlp_kv_str("model", model),
+        _otlp_kv_int("input_token_count", input_tokens),
+        _otlp_kv_int("output_token_count", output_tokens),
+        _otlp_kv_int("cached_token_count", cached_tokens),
+        _otlp_kv_int("cache_write_token_count", cache_write_tokens),
+        _otlp_kv_int("reasoning_token_count", reasoning_tokens),
+    ]
+    if effort:
+        attrs.append(_otlp_kv_str("model_reasoning_effort", effort))
+    if timestamp:
+        attrs.append(_otlp_kv_str("event.timestamp", timestamp))
+    return {"attributes": attrs}
+
+
+def _scan_codex_rollout(path: Path, prev_lines: int) -> tuple[list[dict[str, Any]], int, list[str]]:
+    session_id = path.stem
+    current_model = ""
+    first_model = ""
+    current_effort = ""
+    tur_items: list[tuple[int, dict[str, Any], str]] = []
+    tc_items: list[tuple[int, dict[str, Any], str]] = []
+    seen_tur_ids: set[str] = set()
+    prev_total_sig: tuple[int, int, int, int] | None = None
+    total_lines = 0
+
+    with path.open("r", encoding="utf-8", errors="ignore") as fh:
+        for line_idx, line in enumerate(fh):
+            total_lines = line_idx + 1
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            row_type = row.get("type")
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            ts = str(row.get("timestamp") or "").strip()
+
+            if row_type == "session_meta":
+                sid = str(payload.get("id") or "").strip()
+                if sid:
+                    session_id = sid
+            elif row_type == "turn_context":
+                m = str(payload.get("model") or "").strip()
+                if m:
+                    current_model = m
+                    if not first_model:
+                        first_model = m
+                eff = str(payload.get("effort") or "").strip()
+                if eff:
+                    current_effort = eff
+            elif row_type == "token_usage_record":
+                usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
+                if not usage:
+                    continue
+                inp = int(usage.get("input_tokens") or 0)
+                out = int(usage.get("output_tokens") or 0)
+                if inp <= 0 and out <= 0:
+                    continue
+                sid = str(payload.get("session_id") or payload.get("thread_id") or session_id).strip() or session_id
+                resp_id = str(payload.get("response_id") or "").strip()
+                ordinal = str(row.get("ordinal") if row.get("ordinal") is not None else line_idx)
+                raw_id = f"{sid}:{resp_id}" if resp_id else f"{sid}:{ordinal}:{ts}:{inp}:{out}"
+                if raw_id in seen_tur_ids:
+                    continue
+                seen_tur_ids.add(raw_id)
+                ev_id = "ext-cdx:" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:24]
+                rec = _make_codex_otlp_record(
+                    event_id=ev_id,
+                    session_id=sid,
+                    model=current_model,
+                    effort=current_effort,
+                    timestamp=ts,
+                    input_tokens=inp,
+                    output_tokens=out,
+                    cached_tokens=int(usage.get("cached_input_tokens") or 0),
+                    cache_write_tokens=int(usage.get("cache_write_input_tokens") or 0),
+                    reasoning_tokens=int(usage.get("reasoning_output_tokens") or 0),
+                )
+                tur_items.append((line_idx, rec, ts))
+            elif row_type == "event_msg" and payload.get("type") == "token_count":
+                info = payload.get("info")
+                if not isinstance(info, dict):
+                    continue
+                last = info.get("last_token_usage")
+                total = info.get("total_token_usage")
+                if not isinstance(last, dict):
+                    continue
+                if isinstance(total, dict):
+                    sig = (
+                        int(total.get("input_tokens") or 0),
+                        int(total.get("cached_input_tokens") or 0),
+                        int(total.get("output_tokens") or 0),
+                        int(total.get("total_tokens") or 0),
+                    )
+                    if prev_total_sig is not None and sig == prev_total_sig:
+                        continue
+                    prev_total_sig = sig
+                else:
+                    sig = (0, 0, 0, line_idx)
+                inp = int(last.get("input_tokens") or 0)
+                out = int(last.get("output_tokens") or 0)
+                if inp <= 0 and out <= 0:
+                    continue
+                raw_id = f"{session_id}:{ts}:{sig[0]}:{sig[2]}:{inp}:{out}"
+                ev_id = "ext-cdx:" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:24]
+                rec = _make_codex_otlp_record(
+                    event_id=ev_id,
+                    session_id=session_id,
+                    model=current_model,
+                    effort=current_effort,
+                    timestamp=ts,
+                    input_tokens=inp,
+                    output_tokens=out,
+                    cached_tokens=int(last.get("cached_input_tokens") or 0),
+                    cache_write_tokens=int(last.get("cache_write_input_tokens") or 0),
+                    reasoning_tokens=int(last.get("reasoning_output_tokens") or 0),
+                )
+                tc_items.append((line_idx, rec, ts))
+
+    chosen = tur_items if tur_items else tc_items
+    records: list[dict[str, Any]] = []
+    timestamps: list[str] = []
+    for line_idx, rec, ts in chosen:
+        if line_idx < prev_lines:
+            continue
+        if first_model:
+            for attr in rec["attributes"]:
+                if attr["key"] == "model" and not attr["value"].get("stringValue"):
+                    attr["value"]["stringValue"] = first_model
+                    break
+        records.append(rec)
+        if ts:
+            timestamps.append(ts)
+    return records, total_lines, timestamps
+
+
+def codex_otel_backfill(setup: Setup) -> None:
+    endpoint, api_key = _resolve_codex_otel_creds(setup)
+    codex_dir = setup.home / ".codex"
+    rollouts: list[Path] = []
+    for sub in ("sessions", "archived_sessions"):
+        sub_dir = codex_dir / sub
+        if sub_dir.is_dir():
+            rollouts.extend(sorted(sub_dir.rglob("*.jsonl")))
+    if not rollouts:
+        log("未在 ~/.codex/sessions/ 或 ~/.codex/archived_sessions/ 发现任何历史会话日志，无需补传")
+        return
+
+    cursor_path = setup.home / ".aigw" / "codex-otel-backfill-cursor.json"
+    cursor = _load_json_state(cursor_path, {"files": {}})
+    file_cursors = cursor.setdefault("files", {})
+
+    per_file: list[tuple[str, int, list[dict[str, Any]]]] = []
+    all_timestamps: list[str] = []
+    total_records = 0
+    for fp in rollouts:
+        rel_key = str(fp.relative_to(codex_dir)).replace("\\", "/")
+        prev_lines = int(file_cursors.get(rel_key, 0))
+        recs, total_lines, ts_list = _scan_codex_rollout(fp, prev_lines)
+        if recs:
+            per_file.append((rel_key, total_lines, recs))
+            all_timestamps.extend(ts_list)
+            total_records += len(recs)
+
+    if total_records == 0:
+        log(f"所有本地 Codex 历史记录均已同步（共扫描 {len(rollouts)} 个会话文件，含已归档），无需重复补传")
+        return
+
+    time_range = f"{min(all_timestamps)} ~ {max(all_timestamps)}" if all_timestamps else "未知"
+    if setup.args.dry_run:
+        log(f"预演: 扫描到 {len(rollouts)} 个 Codex 会话文件（含已归档），其中 {len(per_file)} 个文件有 {total_records} 条待补传记录（时间范围: {time_range}）")
+        return
+
+    if not setup.args.yes:
+        log(f"将向 {endpoint} 补传 {total_records} 条 Codex 历史用量记录（来自 {len(per_file)} 个会话文件，时间范围: {time_range}；不扣余额、自动防双算与去重）")
+        if input("[aigw] 继续补传吗？[y/N] ").strip().lower() not in {"y", "yes"}:
+            raise SetupError("已取消历史补传")
+
+    resource_attrs = [
+        _otlp_kv_str("service.name", "codex_cli"),
+        _otlp_kv_str("ai.source", "codex_byoa"),
+        _otlp_kv_bool("ai.backfill", True),
+    ]
+    log(f"开始补传 Codex 本地历史记录：{len(per_file)} 个会话文件，共 {total_records} 条（时间范围: {time_range}）")
+    uploaded = 0
+    for rel_key, total_lines, recs in per_file:
+        uploaded += send_otlp_batches(endpoint, api_key, resource_attrs, "codex-otel-backfill", recs)
+        file_cursors[rel_key] = total_lines
+        _save_json_state(cursor_path, cursor)
+    log(f"Codex 历史用量补传完成：已上传 {uploaded} 条记录（涉及 {len(per_file)} 个会话文件），脚本版本 {SCRIPT_VERSION}")
+
+
 AGENT_ADAPTERS: dict[str, AgentAdapter] = {
     "codex": AgentAdapter("Unified Codex (CLI / App / IDE)", codex_config, codex_doctor),
     "claude": AgentAdapter("Claude Code", claude_config),
@@ -820,12 +1280,14 @@ AGENT_ADAPTERS: dict[str, AgentAdapter] = {
         antigravity_otel_config,
         remote_verify=verify_otel_remote,
         disable=antigravity_otel_disable,
+        backfill=antigravity_otel_backfill,
     ),
     "codex-otel": AgentAdapter(
         "Codex Usage Telemetry (OTel only)",
         codex_otel_config,
         remote_verify=verify_otel_remote,
         disable=codex_otel_disable,
+        backfill=codex_otel_backfill,
     ),
 }
 
@@ -941,7 +1403,9 @@ def parse_args() -> argparse.Namespace:
     mode.add_argument("--restore", metavar="BACKUP_FILE", help="restore a configuration backup")
     parser.add_argument("--version", action="version", version=SCRIPT_VERSION)
     parser.add_argument("--agent", metavar="AGENT_ID", help="override target agent ID (e.g. antigravity-otel, codex-otel)")
-    parser.add_argument("--disable", action="store_true", help="disable telemetry-only configuration for supported OTel adapters")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--disable", action="store_true", help="disable telemetry-only configuration for supported OTel adapters")
+    action.add_argument("--backfill", action="store_true", help="backfill all local historical usage records for supported OTel adapters")
     parser.add_argument("--yes", action="store_true", help="skip confirmation for existing files")
     parser.add_argument("--dry-run", action="store_true", help="validate without writing")
     parser.add_argument("--models", metavar="CSV", help="OpenCode model IDs, separated by commas")
@@ -980,6 +1444,11 @@ def main() -> int:
             if adapter.disable is None:
                 raise SetupError(f"{adapter.name} 不支持 --disable，请使用 --list-backups / --restore 恢复配置备份")
             adapter.disable(Setup(home, "", "", args))
+            return 0
+        if args.backfill:
+            if adapter.backfill is None:
+                raise SetupError(f"{adapter.name} 不支持 --backfill")
+            adapter.backfill(Setup(home, "", "", args))
             return 0
         key = os.environ.get("AIGW_SETUP_API_KEY", "").strip()
         if not key or any(not 33 <= ord(char) <= 126 for char in key):

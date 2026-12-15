@@ -8143,6 +8143,12 @@
     "View manual configuration reference (~/.codex/config.toml [otel])": "View manual configuration reference (~/.codex/config.toml [otel])",
     "Windows PowerShell one-click disable command": "Windows PowerShell one-click disable command",
     "Windows PowerShell one-click telemetry setup command": "Windows PowerShell one-click telemetry setup command",
-    "Zero Balance Deduction": "Zero Balance Deduction"
+    "Zero Balance Deduction": "Zero Balance Deduction",
+    "Backfill local historical usage (optional)": "Backfill local historical usage (optional)",
+    "macOS / Linux historical usage backfill command": "macOS / Linux historical usage backfill command",
+    "Windows PowerShell historical usage backfill command": "Windows PowerShell historical usage backfill command",
+    "Scans all local ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl files (including archived conversations) and uploads them by original timestamps using ~/.aigw/telemetry.json. Safe to re-run (idempotent, zero balance deduction).": "Scans all local ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl files (including archived conversations) and uploads them by original timestamps using ~/.aigw/telemetry.json. Safe to re-run (idempotent, zero balance deduction).",
+    "Scans all local ~/.codex/sessions/ and ~/.codex/archived_sessions/ JSONL files (including archived conversations) and uploads them by original timestamps using your configured [otel] settings. Automatically deduplicates against gateway logs and live OTel events.": "Scans all local ~/.codex/sessions/ and ~/.codex/archived_sessions/ JSONL files (including archived conversations) and uploads them by original timestamps using your configured [otel] settings. Automatically deduplicates against gateway logs and live OTel events.",
+    "Tip: Run the enable command above first, then run this backfill command. Append --dry-run to preview local conversation and record counts without uploading.": "Tip: Run the enable command above first, then run this backfill command. Append --dry-run to preview local conversation and record counts without uploading."
   }
 }

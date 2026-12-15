@@ -8143,6 +8143,12 @@
     "View manual configuration reference (~/.codex/config.toml [otel])": "查看手动配置参考（~/.codex/config.toml [otel]）",
     "Windows PowerShell one-click disable command": "Windows PowerShell 一键停用命令",
     "Windows PowerShell one-click telemetry setup command": "Windows PowerShell 一键开启用量统计命令",
-    "Zero Balance Deduction": "不扣减余额"
+    "Zero Balance Deduction": "不扣减余额",
+    "Backfill local historical usage (optional)": "补传本地历史用量（可选）",
+    "macOS / Linux historical usage backfill command": "macOS / Linux 一键补传历史用量命令",
+    "Windows PowerShell historical usage backfill command": "Windows PowerShell 一键补传历史用量命令",
+    "Scans all local ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl files (including archived conversations) and uploads them by original timestamps using ~/.aigw/telemetry.json. Safe to re-run (idempotent, zero balance deduction).": "全量扫描本地 ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl（含已归档对话），复用 ~/.aigw/telemetry.json 凭据按原始历史时间落账；支持重复执行，自动去重且不扣余额。",
+    "Scans all local ~/.codex/sessions/ and ~/.codex/archived_sessions/ JSONL files (including archived conversations) and uploads them by original timestamps using your configured [otel] settings. Automatically deduplicates against gateway logs and live OTel events.": "全量扫描本地 ~/.codex/sessions/ 与 ~/.codex/archived_sessions/ 历史记录（含已归档对话），复用 ~/.codex/config.toml 中的 [otel] 凭据按原始历史时间落账；自动与网关计费日志及已上报的实时 OTel 事件去重，不扣余额。",
+    "Tip: Run the enable command above first, then run this backfill command. Append --dry-run to preview local conversation and record counts without uploading.": "提示：请先执行上方一键开启命令后再运行补传；如需先预览本地可补传的会话数与记录数，可在命令末尾追加 --dry-run。"
   }
 }

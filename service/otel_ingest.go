@@ -214,7 +214,7 @@ func IngestOtelLogs(req *OtlpExportLogsRequest) OtelIngestSummary {
 		for _, sl := range rl.ScopeLogs {
 			for _, lr := range sl.LogRecords {
 				summary.Received++
-				ev, uncachedSemantic, keep := normalizeOtelLogRecord(resAttrs, identity, lr)
+				ev, uncachedSemantic, isBackfill, keep := normalizeOtelLogRecord(resAttrs, identity, lr)
 				if !keep {
 					summary.DroppedNoise++
 					continue
@@ -227,8 +227,21 @@ func IngestOtelLogs(req *OtlpExportLogsRequest) OtelIngestSummary {
 				isBillingLLM := ev.EventType == model.OtelEventTypeLLMRequest && (ev.PromptTokens > 0 || ev.CompletionTokens > 0)
 				pricingUnconfigured := false
 
+				if isBackfill && isBillingLLM {
+					dup, dupErr := model.HasMatchingOtelTelemetryEvent(ev)
+					if dupErr != nil {
+						common.SysError(common.LogText("otel: failed to check backfill duplicate for %s: %s", ev.EventID, dupErr.Error()))
+						summary.Errors++
+						continue
+					}
+					if dup {
+						summary.Deduplicated++
+						continue
+					}
+				}
+
 				if isBillingLLM {
-					if model.ConsumeGatewayBillFingerprint(ev.UserID, ev.BaseModel, ev.PromptTokens, ev.CompletionTokens, ev.OccurredAt.Unix()) {
+					if model.ConsumeGatewayBillFingerprint(ev.UserID, ev.BaseModel, ev.PromptTokens, ev.CompletionTokens, ev.OccurredAt.Unix(), isBackfill) {
 						ev.RoutedVia = model.OtelRoutedViaGateway
 						summary.GatewaySkipped++
 					} else {
@@ -327,8 +340,9 @@ func extractIdentityFromResource(resAttrs map[string]any) OtelUserIdentity {
 	}
 }
 
-func normalizeOtelLogRecord(resAttrs map[string]any, identity OtelUserIdentity, lr OtlpLogRecord) (*model.OtelTelemetryEvent, bool, bool) {
+func normalizeOtelLogRecord(resAttrs map[string]any, identity OtelUserIdentity, lr OtlpLogRecord) (*model.OtelTelemetryEvent, bool, bool, bool) {
 	attrs := otlpAttrsToMap(lr.Attributes)
+	isBackfill := attrBoolOr(attrs, "ai.backfill", false) || attrBoolOr(resAttrs, "ai.backfill", false)
 	eventName := attrString(attrs, "event.name")
 	if eventName == "" && lr.Body != nil && lr.Body.StringValue != nil {
 		eventName = strings.TrimSpace(*lr.Body.StringValue)
@@ -378,7 +392,7 @@ func normalizeOtelLogRecord(resAttrs map[string]any, identity OtelUserIdentity, 
 		// Codex emits two response.completed records; only the one carrying
 		// input_token_count/output_token_count has the real billing counters.
 		if kind != "response.completed" || (!hasInput && !hasOutput) {
-			return nil, false, false
+			return nil, false, false, false
 		}
 		ev.EventType = model.OtelEventTypeLLMRequest
 		ev.Model = firstNonEmpty(attrString(attrs, "model"), attrString(attrs, "slug"))
@@ -461,12 +475,12 @@ func normalizeOtelLogRecord(resAttrs map[string]any, identity OtelUserIdentity, 
 
 	default:
 		// Drop noisy runtime / debug logs (e.g. startup_phase, credential fallback, flushing metrics).
-		return nil, false, false
+		return nil, false, false, false
 	}
 
 	ev.EventID = buildOtelEventID(attrs, ev)
 	ev.Attributes = marshalSanitizedOtelAttrs(attrs, resAttrs)
-	return ev, uncachedSemantic, true
+	return ev, uncachedSemantic, isBackfill, true
 }
 
 func buildOtelEventID(attrs map[string]any, ev *model.OtelTelemetryEvent) string {

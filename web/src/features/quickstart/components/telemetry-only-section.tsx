@@ -21,6 +21,7 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  History,
   KeyRound,
   Plus,
   PowerOff,
@@ -46,6 +47,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
+  buildAigwOtelBackfillCommand,
   buildAigwOtelDisableCommand,
   buildAigwOtelSetupCommand,
   buildMaskedAigwOtelSetupCommand,
@@ -105,6 +107,7 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
   const { t } = useTranslation()
   const [selectedClient, setSelectedClient] =
     useState<OtelAgentId>('antigravity-otel')
+  const [backfillOpen, setBackfillOpen] = useState(false)
   const [disableOpen, setDisableOpen] = useState(false)
   const [manualOpen, setManualOpen] = useState(false)
 
@@ -127,6 +130,12 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
       ? realEnableCmd
       : buildMaskedAigwOtelSetupCommand(setupOptions)
 
+  const backfillCmd = buildAigwOtelBackfillCommand({
+    siteRoot: props.siteRoot,
+    agentId: selectedClient,
+    os: props.shellOS,
+  })
+
   const disableCmd = buildAigwOtelDisableCommand({
     siteRoot: props.siteRoot,
     agentId: selectedClient,
@@ -138,6 +147,11 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
     props.shellOS === 'windows'
       ? t('Windows PowerShell one-click telemetry setup command')
       : t('macOS / Linux one-click telemetry setup command')
+
+  const backfillCmdTitle =
+    props.shellOS === 'windows'
+      ? t('Windows PowerShell historical usage backfill command')
+      : t('macOS / Linux historical usage backfill command')
 
   const disableCmdTitle =
     props.shellOS === 'windows'
@@ -406,6 +420,48 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
               </p>
             )}
           </div>
+
+          {/* Backfill historical usage collapsible */}
+          <Collapsible
+            open={backfillOpen}
+            onOpenChange={setBackfillOpen}
+            className='rounded-xl border'
+          >
+            <CollapsibleTrigger className='hover:bg-muted/50 flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium transition-colors'>
+              <span className='flex items-center gap-2'>
+                <History className='text-muted-foreground size-3.5' />
+                <span>{t('Backfill local historical usage (optional)')}</span>
+              </span>
+              <ChevronDown
+                className={
+                  backfillOpen
+                    ? 'text-muted-foreground size-4 rotate-180 transition-transform'
+                    : 'text-muted-foreground size-4 transition-transform'
+                }
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent className='space-y-2.5 border-t px-4 py-3'>
+              <p className='text-muted-foreground text-xs leading-relaxed'>
+                {isAntigravity
+                  ? t(
+                      'Scans all local ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl files (including archived conversations) and uploads them by original timestamps using ~/.aigw/telemetry.json. Safe to re-run (idempotent, zero balance deduction).'
+                    )
+                  : t(
+                      'Scans all local ~/.codex/sessions/ and ~/.codex/archived_sessions/ JSONL files (including archived conversations) and uploads them by original timestamps using your configured [otel] settings. Automatically deduplicates against gateway logs and live OTel events.'
+                    )}
+              </p>
+              <CodeSnippet
+                title={backfillCmdTitle}
+                displayCode={backfillCmd}
+                headerExtra={shellSwitcher}
+              />
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Tip: Run the enable command above first, then run this backfill command. Append --dry-run to preview local conversation and record counts without uploading.'
+                )}
+              </p>
+            </CollapsibleContent>
+          </Collapsible>
 
           {/* Disable command collapsible */}
           <Collapsible

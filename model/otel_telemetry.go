@@ -31,9 +31,11 @@ const (
 	OtelSourceGeminiCLI   = "gemini_cli"
 	OtelSourceExternal    = "external"
 
-	gatewayBillFingerprintBucketSeconds int64 = 30
-	gatewayBillFingerprintTTL                 = 10 * time.Minute
-	gatewayBillDBFallbackWindowSeconds  int64 = 120
+	gatewayBillFingerprintBucketSeconds   int64 = 30
+	gatewayBillFingerprintTTL                   = 10 * time.Minute
+	gatewayBillRedisHotWindowSeconds      int64 = 540
+	gatewayBillDBFallbackWindowSeconds    int64 = 120
+	otelBackfillSameSourceWindowSeconds   int64 = 60
 )
 
 // OtelTelemetryEvent persists normalized external agent OTel events into the
@@ -129,9 +131,10 @@ func RecordGatewayBillFingerprint(userId int, modelName string, promptTokens, co
 
 // ConsumeGatewayBillFingerprint checks whether a matching gateway consume
 // request occurred within +/-1 30-second bucket in Redis (decrementing its
-// refcount on match). If Redis is disabled or errors, it falls back to
-// checking recent non-external consume logs in LOG_DB.
-func ConsumeGatewayBillFingerprint(userId int, modelName string, promptTokens, completionTokens int, timestamp int64) bool {
+// refcount on match). For historical/backfill events older than the Redis TTL
+// hot window, or when Redis is disabled/unavailable, it falls back to checking
+// matching non-external consume logs in LOG_DB.
+func ConsumeGatewayBillFingerprint(userId int, modelName string, promptTokens, completionTokens int, timestamp int64, forceDBFallback bool) bool {
 	if userId <= 0 || (promptTokens <= 0 && completionTokens <= 0) {
 		return false
 	}
@@ -139,12 +142,14 @@ func ConsumeGatewayBillFingerprint(userId int, modelName string, promptTokens, c
 	if baseModel == "" {
 		return false
 	}
+	now := common.GetTimestamp()
 	if timestamp <= 0 {
-		timestamp = common.GetTimestamp()
+		timestamp = now
 	}
 	bucket := timestamp / gatewayBillFingerprintBucketSeconds
+	withinRedisHotWindow := !forceDBFallback && (now-timestamp) <= gatewayBillRedisHotWindowSeconds && (timestamp-now) <= gatewayBillRedisHotWindowSeconds
 
-	if common.RedisEnabled && common.RDB != nil {
+	if withinRedisHotWindow && common.RedisEnabled && common.RDB != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
@@ -167,6 +172,27 @@ func ConsumeGatewayBillFingerprint(userId int, modelName string, promptTokens, c
 	}
 
 	return hasRecentGatewayConsumeLogInDB(userId, baseModel, promptTokens, completionTokens, timestamp)
+}
+
+// HasMatchingOtelTelemetryEvent checks whether a backfill event already matches
+// an existing OTel telemetry record from the same user/source/session/model/tokens
+// within +/-60 seconds (e.g. a Codex turn previously captured via live OTLP with
+// a slightly different millisecond timestamp than local rollout JSONL).
+func HasMatchingOtelTelemetryEvent(ev *OtelTelemetryEvent) (bool, error) {
+	if LOG_DB == nil || ev == nil || ev.UserID <= 0 {
+		return false, nil
+	}
+	start := ev.OccurredAt.Add(-time.Duration(otelBackfillSameSourceWindowSeconds) * time.Second)
+	end := ev.OccurredAt.Add(time.Duration(otelBackfillSameSourceWindowSeconds) * time.Second)
+	q := LOG_DB.Model(&OtelTelemetryEvent{}).
+		Where("user_id = ? AND source = ? AND event_type = ? AND base_model = ? AND prompt_tokens = ? AND completion_tokens = ? AND occurred_at >= ? AND occurred_at <= ?",
+			ev.UserID, ev.Source, ev.EventType, ev.BaseModel, ev.PromptTokens, ev.CompletionTokens, start, end)
+	if strings.TrimSpace(ev.SessionID) != "" {
+		q = q.Where("session_id = ?", ev.SessionID)
+	}
+	var count int64
+	err := q.Limit(1).Count(&count).Error
+	return count > 0, err
 }
 
 func hasRecentGatewayConsumeLogInDB(userId int, baseModel string, promptTokens, completionTokens int, timestamp int64) bool {

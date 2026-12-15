@@ -160,3 +160,12 @@ export function buildAigwOtelDisableCommand(
   const args = `${quote(siteRoot)} --agent ${quote(options.agentId)} --disable --yes`
   return buildLauncherCommand(siteRoot, options.os, args)
 }
+
+export function buildAigwOtelBackfillCommand(
+  options: AigwOtelDisableCommandOptions
+): string {
+  const siteRoot = normalizeSetupSiteRoot(options.siteRoot)
+  const quote = (value: string) => quoteShellArg(value, options.os)
+  const args = `${quote(siteRoot)} --agent ${quote(options.agentId)} --backfill --yes`
+  return buildLauncherCommand(siteRoot, options.os, args)
+}
