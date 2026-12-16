@@ -392,20 +392,6 @@ export function StepConfigure(props: StepConfigureProps) {
               </Select>
 
               <Button
-                variant='outline'
-                size='sm'
-                disabled={props.creatingToken}
-                onClick={props.onCreateToken}
-              >
-                <Plus className='size-3.5' />
-                <span>
-                  {props.creatingToken
-                    ? t('Creating...')
-                    : t('Create Personal API Key')}
-                </span>
-              </Button>
-
-              <Button
                 variant='ghost'
                 size='sm'
                 disabled={!hasRealKey}

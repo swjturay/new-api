@@ -26,7 +26,12 @@ import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { createApiKey, fetchTokenKey, getApiKeys } from '@/features/keys/api'
+import {
+  createApiKey,
+  fetchTokenKey,
+  getApiKeys,
+  getTokenAutoGroups,
+} from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
 import {
   detectDefaultSetupOS,
@@ -35,7 +40,7 @@ import {
 } from '@/features/keys/lib/agent-setup-registry'
 import type { ApiKey } from '@/features/keys/types'
 import { useStatus } from '@/hooks/use-status'
-import { getUserModels } from '@/lib/api'
+import { getUserGroups, getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -224,6 +229,34 @@ export function Quickstart() {
     if (creatingToken) return
     setCreatingToken(true)
     try {
+      let targetGroup = ''
+      if (status?.default_use_auto_group === true) {
+        try {
+          const [groupsRes, autoGroupsRes] = await Promise.all([
+            queryClient.ensureQueryData({
+              queryKey: ['quickstart', 'user-groups'],
+              queryFn: async () => requireServerSuccess(await getUserGroups()),
+              staleTime: 5 * 60 * 1000,
+            }),
+            queryClient.ensureQueryData({
+              queryKey: ['quickstart', 'token-auto-groups'],
+              queryFn: async () =>
+                requireServerSuccess(await getTokenAutoGroups()),
+              staleTime: 5 * 60 * 1000,
+            }),
+          ])
+          const groupKeys = Object.keys(groupsRes?.data ?? {})
+          const available = new Set(groupKeys.filter((group) => group !== 'auto'))
+          const hasGlobalAuto = (autoGroupsRes?.data?.groups ?? []).some((group) =>
+            available.has(group)
+          )
+          if (groupKeys.includes('auto') && hasGlobalAuto) {
+            targetGroup = 'auto'
+          }
+        } catch {
+          // Fall back to empty group if group metadata lookup fails
+        }
+      }
       const suffix = Math.random().toString(36).slice(2, 6)
       const result = await createApiKey({
         name: `quickstart-${suffix}`,
@@ -233,8 +266,8 @@ export function Quickstart() {
         model_limits_enabled: false,
         model_limits: '',
         allow_ips: '',
-        allow_user_quota_query: false,
-        group: '',
+        allow_user_quota_query: true,
+        group: targetGroup,
         auto_groups: [],
         cross_group_retry: false,
       })
@@ -255,7 +288,7 @@ export function Quickstart() {
     } finally {
       setCreatingToken(false)
     }
-  }, [creatingToken, queryClient, t])
+  }, [creatingToken, queryClient, status?.default_use_auto_group, t])
 
   let effectiveShellOS: SetupOS = inlineShellOS
   if (selectedForm?.needs_os) {

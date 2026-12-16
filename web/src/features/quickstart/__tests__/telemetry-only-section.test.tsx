@@ -93,4 +93,51 @@ describe('TelemetryOnlySection', () => {
       screen.getByText(/--agent 'codex-otel' --disable --yes/)
     ).toBeInTheDocument()
   })
+
+  it('shows the one-click create button only when the user has no enabled tokens', () => {
+    const onCreateToken = vi.fn()
+    const { rerender } = render(
+      <TelemetryOnlySection {...baseProps} onCreateToken={onCreateToken} />
+    )
+
+    const createButton = screen.getByRole('button', {
+      name: /Create Personal API Key/i,
+    })
+    fireEvent.click(createButton)
+    expect(onCreateToken).toHaveBeenCalledTimes(1)
+
+    const existingToken = {
+      id: 42,
+      key: 'sk-abcd1234',
+      status: 1,
+      name: 'existing-key',
+      created_time: 1,
+      accessed_time: 1,
+      expired_time: -1,
+      remain_quota: 0,
+      unlimited_quota: true,
+      model_limits_enabled: false,
+      model_limits: '',
+      allow_ips: '',
+      used_quota: 0,
+      group: 'auto',
+      auto_groups: null,
+      cross_group_retry: false,
+      allow_user_quota_query: true,
+    }
+
+    rerender(
+      <TelemetryOnlySection
+        {...baseProps}
+        tokens={[existingToken]}
+        selectedToken={existingToken}
+        onCreateToken={onCreateToken}
+      />
+    )
+
+    expect(
+      screen.queryByRole('button', { name: /Create Personal API Key/i })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox')).toBeInTheDocument()
+  })
 })

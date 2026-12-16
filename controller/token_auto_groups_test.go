@@ -96,8 +96,14 @@ func TestAddTokenEmptyAutoGroupsInheritGlobalAuto(t *testing.T) {
 
 			response := decodeAPIResponse(t, recorder)
 			require.True(t, response.Success, response.Message)
+			var created struct {
+				ID int `json:"id"`
+			}
+			require.NoError(t, common.Unmarshal(response.Data, &created))
 			var token model.Token
 			require.NoError(t, model.DB.Where("name = ?", request["name"]).First(&token).Error)
+			assert.Equal(t, token.Id, created.ID)
+			assert.Positive(t, created.ID)
 			assert.Empty(t, token.AutoGroups)
 			assert.True(t, token.CrossGroupRetry)
 			payload, err := common.Marshal(buildMaskedTokenResponse(&token))
