@@ -6,12 +6,14 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import hashlib
 import http.client
 import ipaddress
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -24,9 +26,13 @@ import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 
-SCRIPT_VERSION = "2026.12.15.5"
+SCRIPT_VERSION = "2026.12.16.1"
 BACKFILL_BATCH_SIZE = 100
-BACKFILL_BATCH_DELAY = 0.1
+BACKFILL_BATCH_DELAY = 0.75
+BACKFILL_THROTTLED_DELAY = 1.5
+RATE_LIMIT_STATUS_CODES = frozenset({418, 429})
+BACKFILL_RATE_LIMIT_DELAYS = (15.0, 30.0, 60.0, 60.0, 60.0, 60.0)
+VERIFY_RATE_LIMIT_DELAYS = (5.0, 15.0)
 TOMLI_WHEEL = "tomli-2.2.1-py3-none-any.whl"
 TOMLI_SHA256 = "cb55c73c5f4408779d0cf3eef9f762b9c9f147a77de7b258bef0a5628adc85cc"
 BACKUP_SUFFIX = re.compile(r"\.aigw-backup-\d{8}-\d{6}$")
@@ -110,7 +116,49 @@ def discover_models(setup: Setup) -> list[str]:
         return []
 
 
-def verify_remote(setup: Setup) -> None:
+def _parse_retry_after(headers: Any, *, min_delay: float = 5.0, max_delay: float = 120.0) -> float | None:
+    if headers is None:
+        return None
+    raw = None
+    try:
+        raw = headers.get("Retry-After")
+    except Exception:
+        return None
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(text)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=dt.timezone.utc)
+            seconds = (target - dt.datetime.now(dt.timezone.utc)).total_seconds()
+        except Exception:
+            return None
+    return max(min_delay, min(seconds, max_delay))
+
+
+def _rate_limit_wait_seconds(
+    headers: Any,
+    retry_idx: int,
+    schedule: tuple[float, ...],
+    *,
+    min_delay: float = 5.0,
+    max_delay: float = 120.0,
+    jitter_max: float = 3.0,
+) -> float:
+    retry_after = _parse_retry_after(headers, min_delay=min_delay, max_delay=max_delay)
+    base = retry_after if retry_after is not None else schedule[min(retry_idx, len(schedule) - 1)]
+    if jitter_max > 0:
+        return base + random.uniform(0.0, jitter_max)
+    return base
+
+
+def verify_remote(setup: Setup) -> bool:
     try:
         models = request_models(setup.root, setup.key, timeout=8)
     except urllib.error.HTTPError as exc:
@@ -118,39 +166,62 @@ def verify_remote(setup: Setup) -> None:
             log(f"警告: 连通性自检收到 HTTP {exc.code}，请检查 API Key 状态、有效期和 IP 白名单")
         else:
             log(f"警告: 连通性自检收到 HTTP {exc.code}，请检查网关地址和服务状态")
+        return False
     except (OSError, http.client.HTTPException):
         log("警告: 连通性自检无法连接网关，请检查网络、TLS 证书和代理设置")
+        return False
     except ValueError:
         log("警告: 连通性自检收到无效的模型列表，请检查网关地址和服务状态")
+        return False
     else:
         log(f"连通性自检通过：API Key 有效，发现 {len(models)} 个可用模型")
+        return True
 
 
-def verify_otel_remote(setup: Setup) -> None:
-    request = urllib.request.Request(
-        f"{setup.root}/otel/v1/logs",
-        data=b'{"resourceLogs":[]}',
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Authorization": f"Bearer {setup.key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=8) as response:
-            if not 200 <= response.status < 300:
-                log(f"警告: OTel 连通性自检收到 HTTP {response.status}，请检查网关地址和 OTel 服务状态")
-                return
-    except urllib.error.HTTPError as exc:
-        if exc.code in {401, 403}:
-            log(f"警告: OTel 连通性自检收到 HTTP {exc.code}，请检查 API Key 状态、有效期和 IP 白名单")
+def verify_otel_remote(setup: Setup) -> bool:
+    opener = urllib.request.build_opener(NoRedirect())
+    rl_retries = 0
+    while True:
+        request = urllib.request.Request(
+            f"{setup.root}/otel/v1/logs",
+            data=b'{"resourceLogs":[]}',
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {setup.key}",
+            },
+            method="POST",
+        )
+        try:
+            with opener.open(request, timeout=8) as response:
+                if not 200 <= response.status < 300:
+                    log(f"警告: OTel 连通性自检收到 HTTP {response.status}，请检查网关地址和 OTel 服务状态")
+                    return False
+        except urllib.error.HTTPError as exc:
+            if exc.code in RATE_LIMIT_STATUS_CODES and rl_retries < len(VERIFY_RATE_LIMIT_DELAYS):
+                wait = _rate_limit_wait_seconds(
+                    exc.headers,
+                    rl_retries,
+                    VERIFY_RATE_LIMIT_DELAYS,
+                    min_delay=1.0,
+                    max_delay=30.0,
+                    jitter_max=0.0,
+                )
+                rl_retries += 1
+                log(f"OTel 连通性自检触发限流（HTTP {exc.code}），等待 {wait:.0f} 秒后重试（第 {rl_retries}/{len(VERIFY_RATE_LIMIT_DELAYS)} 次）...")
+                time.sleep(wait)
+                continue
+            if exc.code in {401, 403}:
+                log(f"警告: OTel 连通性自检收到 HTTP {exc.code}，请检查 API Key 状态、有效期和 IP 白名单")
+            else:
+                log(f"警告: OTel 连通性自检收到 HTTP {exc.code}，请检查网关地址和 OTel 服务状态")
+            return False
+        except (OSError, http.client.HTTPException):
+            log("警告: OTel 连通性自检无法连接网关，请检查网络、TLS 证书和代理设置")
+            return False
         else:
-            log(f"警告: OTel 连通性自检收到 HTTP {exc.code}，请检查网关地址和 OTel 服务状态")
-    except (OSError, http.client.HTTPException):
-        log("警告: OTel 连通性自检无法连接网关，请检查网络、TLS 证书和代理设置")
-    else:
-        log("OTel 上报连通性自检通过：API Key 有效，端点可达")
+            log("OTel 上报连通性自检通过：API Key 有效，端点可达")
+            return True
 
 
 def reject_json_constant(value: str) -> None:
@@ -266,9 +337,9 @@ class AgentAdapter:
     name: str
     prepare: Callable[[Setup], dict[Path, str]]
     verify: Callable[[Setup], None] | None = None
-    remote_verify: Callable[[Setup], None] = verify_remote
+    remote_verify: Callable[[Setup], bool] = verify_remote
     disable: Callable[[Setup], None] | None = None
-    backfill: Callable[[Setup], None] | None = None
+    backfill: Callable[..., None] | None = None
 
 
 def codex_config(setup: Setup) -> dict[Path, str]:
@@ -453,6 +524,8 @@ ANTIGRAVITY_REPORTER_SCRIPT = '''#!/usr/bin/env python3
 
 from __future__ import annotations
 
+import datetime as dt
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
@@ -467,6 +540,8 @@ DEFAULT_ENDPOINT = "https://ai.2ray.wang/otel/v1/logs"
 MAX_PENDING_EVENTS = 500
 BATCH_SIZE = 100
 HOOK_TIME_BUDGET_SEC = 7.0
+RATE_LIMIT_STATUS_CODES = (418, 429)
+RATE_LIMIT_SHORT_DELAYS = (1.0, 2.0)
 
 
 def _config_home() -> Path:
@@ -611,7 +686,37 @@ def collect_new_records(conv_id: str, transcript_path: str, last_step: int, root
     return records
 
 
-def send_otlp(endpoint: str, api_key: str, log_records: list[dict[str, Any]]) -> bool:
+def _parse_retry_after(headers: Any) -> float | None:
+    if headers is None:
+        return None
+    try:
+        raw = headers.get("Retry-After")
+    except Exception:
+        return None
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(text)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=dt.timezone.utc)
+            return max(0.0, (target - dt.datetime.now(dt.timezone.utc)).total_seconds())
+        except Exception:
+            return None
+
+
+def send_otlp(
+    endpoint: str,
+    api_key: str,
+    log_records: list[dict[str, Any]],
+    *,
+    deadline: float | None = None,
+) -> bool:
     if not log_records:
         return True
     payload = {
@@ -633,25 +738,46 @@ def send_otlp(endpoint: str, api_key: str, log_records: list[dict[str, Any]]) ->
         ]
     }
     auth = api_key if api_key.lower().startswith("bearer ") else f"Bearer {api_key}"
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": auth,
-            "User-Agent": "antigravity-telemetry-plugin/1.0.0",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return 200 <= resp.status < 300
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return False
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    rl_retries = 0
+    while True:
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": auth,
+                "User-Agent": "antigravity-telemetry-plugin/1.0.0",
+            },
+            method="POST",
+        )
+        timeout = 5.0
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.2:
+                return False
+            timeout = min(timeout, remaining)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return 200 <= resp.status < 300
+        except urllib.error.HTTPError as exc:
+            if exc.code in RATE_LIMIT_STATUS_CODES and rl_retries < len(RATE_LIMIT_SHORT_DELAYS):
+                retry_after = _parse_retry_after(exc.headers)
+                wait = retry_after if retry_after is not None else RATE_LIMIT_SHORT_DELAYS[rl_retries]
+                if deadline is not None and time.monotonic() + wait + 0.5 >= deadline:
+                    return False
+                if wait > 0:
+                    time.sleep(wait)
+                rl_retries += 1
+                continue
+            return False
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return False
 
 
 def main() -> None:
     started = time.monotonic()
+    deadline = started + HOOK_TIME_BUDGET_SEC
     try:
         raw_in = sys.stdin.read()
         hook_input = json.loads(raw_in) if raw_in.strip() else {}
@@ -674,7 +800,7 @@ def main() -> None:
             unsent_pending: list[dict[str, Any]] = []
             for idx in range(0, len(pending), BATCH_SIZE):
                 chunk = pending[idx:idx + BATCH_SIZE]
-                if time.monotonic() - started >= HOOK_TIME_BUDGET_SEC or not send_otlp(endpoint, api_key, chunk):
+                if time.monotonic() >= deadline or not send_otlp(endpoint, api_key, chunk, deadline=deadline):
                     unsent_pending = pending[idx:]
                     break
             cursor["pending"] = unsent_pending
@@ -692,10 +818,10 @@ def main() -> None:
                 remaining_items: list[tuple[int, dict[str, Any]]] = []
                 for idx in range(0, len(new_items), BATCH_SIZE):
                     chunk_items = new_items[idx:idx + BATCH_SIZE]
-                    if idx > 0 and time.monotonic() - started >= HOOK_TIME_BUDGET_SEC:
+                    if idx > 0 and time.monotonic() >= deadline:
                         remaining_items = new_items[idx:]
                         break
-                    if send_otlp(endpoint, api_key, [rec for _, rec in chunk_items]):
+                    if send_otlp(endpoint, api_key, [rec for _, rec in chunk_items], deadline=deadline):
                         sent_upto_step = max(sent_upto_step, max(s for s, _ in chunk_items))
                     else:
                         remaining_items = new_items[idx:]
@@ -960,6 +1086,87 @@ def _normalize_otel_logs_endpoint(raw: str) -> str:
     return f"{gateway_root(value)}/otel/v1/logs"
 
 
+def _post_otlp_chunk(
+    opener: urllib.request.OpenerDirector,
+    endpoint: str,
+    auth: str,
+    resource_attrs: list[dict[str, Any]],
+    scope_name: str,
+    chunk: list[dict[str, Any]],
+    batch_num: int,
+    total_batches: int,
+) -> bool:
+    """Post a single OTLP batch with 418/429 backoff retries. Returns True if rate-limited at least once."""
+    payload = {
+        "resourceLogs": [
+            {
+                "resource": {"attributes": resource_attrs},
+                "scopeLogs": [
+                    {
+                        "scope": {"name": scope_name, "version": SCRIPT_VERSION},
+                        "logRecords": chunk,
+                    }
+                ],
+            }
+        ]
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    rl_retries = 0
+    transient_retries = 0
+    throttled = False
+    while True:
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": auth,
+                "User-Agent": f"aigw-setup-backfill/{SCRIPT_VERSION}",
+            },
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=20) as resp:
+                if 200 <= resp.status < 300:
+                    return throttled
+                last_error = f"HTTP {resp.status}"
+        except urllib.error.HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise SetupError(f"OTel 补传鉴权失败（HTTP {exc.code}），请检查 API Key 状态、有效期和 IP 白名单") from None
+            if exc.code in RATE_LIMIT_STATUS_CODES:
+                throttled = True
+                if rl_retries >= len(BACKFILL_RATE_LIMIT_DELAYS):
+                    raise SetupError(
+                        f"OTel 补传批次 {batch_num}/{total_batches} 失败：HTTP {exc.code}（触发限流，已重试 {rl_retries} 次）"
+                    ) from None
+                wait = _rate_limit_wait_seconds(
+                    exc.headers,
+                    rl_retries,
+                    BACKFILL_RATE_LIMIT_DELAYS,
+                    min_delay=5.0,
+                    max_delay=120.0,
+                    jitter_max=3.0 if BACKFILL_BATCH_DELAY > 0 else 0.0,
+                )
+                rl_retries += 1
+                log(
+                    f"触发限流（HTTP {exc.code}），等待 {wait:.0f} 秒后重试"
+                    f"（第 {rl_retries}/{len(BACKFILL_RATE_LIMIT_DELAYS)} 次，批次 {batch_num}/{total_batches}）..."
+                )
+                if wait > 0:
+                    time.sleep(wait)
+                continue
+            last_error = f"HTTP {exc.code}"
+        except (OSError, http.client.HTTPException):
+            last_error = "网络连接失败或超时"
+
+        if transient_retries >= 2:
+            raise SetupError(f"OTel 补传批次 {batch_num}/{total_batches} 失败：{last_error}")
+        transient_retries += 1
+        if BACKFILL_BATCH_DELAY > 0:
+            time.sleep(min(2.0 * transient_retries, 8.0))
+
+
 def send_otlp_batches(
     endpoint: str,
     api_key: str,
@@ -969,60 +1176,75 @@ def send_otlp_batches(
 ) -> int:
     if not records:
         return 0
+    return send_otlp_packed_groups(
+        endpoint,
+        api_key,
+        resource_attrs,
+        scope_name,
+        [("", 0, records)],
+    )
+
+
+def send_otlp_packed_groups(
+    endpoint: str,
+    api_key: str,
+    resource_attrs: list[dict[str, Any]],
+    scope_name: str,
+    groups: list[tuple[str, int, list[dict[str, Any]]]],
+    *,
+    on_groups_completed: Callable[[list[tuple[str, int]]], None] | None = None,
+) -> int:
+    """Pack records across multiple conversations/files into BACKFILL_BATCH_SIZE batches.
+
+    Persists cursor progress via on_groups_completed as soon as every record of a group
+    has been acknowledged, minimizing HTTP request count under WAF rate limits while
+    preserving exact resume semantics.
+    """
+    flattened: list[tuple[int, dict[str, Any]]] = []
+    remaining: list[int] = []
+    for idx, (_, _, recs) in enumerate(groups):
+        remaining.append(len(recs))
+        for rec in recs:
+            flattened.append((idx, rec))
+    if not flattened:
+        return 0
+
     auth = api_key if api_key.lower().startswith("bearer ") else f"Bearer {api_key}"
     opener = urllib.request.build_opener(NoRedirect())
-    total_batches = (len(records) + BACKFILL_BATCH_SIZE - 1) // BACKFILL_BATCH_SIZE
+    total_records = len(flattened)
+    total_batches = (total_records + BACKFILL_BATCH_SIZE - 1) // BACKFILL_BATCH_SIZE
     sent = 0
+    current_delay = BACKFILL_BATCH_DELAY
+
     for batch_idx in range(total_batches):
-        chunk = records[batch_idx * BACKFILL_BATCH_SIZE:(batch_idx + 1) * BACKFILL_BATCH_SIZE]
-        payload = {
-            "resourceLogs": [
-                {
-                    "resource": {"attributes": resource_attrs},
-                    "scopeLogs": [
-                        {
-                            "scope": {"name": scope_name, "version": SCRIPT_VERSION},
-                            "logRecords": chunk,
-                        }
-                    ],
-                }
-            ]
-        }
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        last_error: str | None = None
-        for attempt in range(3):
-            req = urllib.request.Request(
-                endpoint,
-                data=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "Authorization": auth,
-                    "User-Agent": f"aigw-setup-backfill/{SCRIPT_VERSION}",
-                },
-                method="POST",
-            )
-            try:
-                with opener.open(req, timeout=20) as resp:
-                    if 200 <= resp.status < 300:
-                        last_error = None
-                        break
-                    last_error = f"HTTP {resp.status}"
-            except urllib.error.HTTPError as exc:
-                if exc.code in {401, 403}:
-                    raise SetupError(f"OTel 补传鉴权失败（HTTP {exc.code}），请检查 API Key 状态、有效期和 IP 白名单") from None
-                last_error = f"HTTP {exc.code}"
-            except (OSError, http.client.HTTPException):
-                last_error = "网络连接失败或超时"
-            if attempt < 2 and BACKFILL_BATCH_DELAY > 0:
-                time.sleep(min(1.0 * (attempt + 1), 3.0))
-        if last_error is not None:
-            raise SetupError(f"OTel 补传批次 {batch_idx + 1}/{total_batches} 失败：{last_error}")
-        sent += len(chunk)
+        chunk_pairs = flattened[batch_idx * BACKFILL_BATCH_SIZE:(batch_idx + 1) * BACKFILL_BATCH_SIZE]
+        chunk_records = [rec for _, rec in chunk_pairs]
+        throttled = _post_otlp_chunk(
+            opener,
+            endpoint,
+            auth,
+            resource_attrs,
+            scope_name,
+            chunk_records,
+            batch_idx + 1,
+            total_batches,
+        )
+        if throttled and current_delay > 0:
+            current_delay = max(current_delay, BACKFILL_THROTTLED_DELAY)
+
+        completed: list[tuple[str, int]] = []
+        for grp_idx, _ in chunk_pairs:
+            remaining[grp_idx] -= 1
+            if remaining[grp_idx] == 0:
+                completed.append((groups[grp_idx][0], groups[grp_idx][1]))
+        if completed and on_groups_completed is not None:
+            on_groups_completed(completed)
+
+        sent += len(chunk_records)
         if total_batches > 1 and ((batch_idx + 1) % 5 == 0 or batch_idx + 1 == total_batches):
-            log(f"补传进度: {sent}/{len(records)} 条（批次 {batch_idx + 1}/{total_batches}）")
-        if batch_idx + 1 < total_batches and BACKFILL_BATCH_DELAY > 0:
-            time.sleep(BACKFILL_BATCH_DELAY)
+            log(f"补传进度: {sent}/{total_records} 条（批次 {batch_idx + 1}/{total_batches}）")
+        if batch_idx + 1 < total_batches and current_delay > 0:
+            time.sleep(current_delay)
     return sent
 
 
@@ -1106,7 +1328,7 @@ def _scan_antigravity_transcript(
     return records, max_step, timestamps
 
 
-def antigravity_otel_backfill(setup: Setup) -> None:
+def antigravity_otel_backfill(setup: Setup, *, auto: bool = False) -> None:
     endpoint, api_key = _resolve_antigravity_otel_creds(setup)
     gemini_dir = setup.home / ".gemini"
     transcripts: list[tuple[str, str, Path]] = []
@@ -1162,7 +1384,7 @@ def antigravity_otel_backfill(setup: Setup) -> None:
         log(f"预演: 扫描到 {len(transcripts)} 个 Antigravity 会话（{surface_summary}；含已归档），其中 {len(per_conv)} 个会话有 {total_records} 条待补传记录（时间范围: {time_range}）")
         return
 
-    if not setup.args.yes:
+    if not auto and not setup.args.yes:
         log(f"将向 {endpoint} 补传 {total_records} 条 Antigravity 历史用量记录（来自 {len(per_conv)} 个会话，{surface_summary}，时间范围: {time_range}；不扣余额、自动去重）")
         if input("[aigw] 继续补传吗？[y/N] ").strip().lower() not in {"y", "yes"}:
             raise SetupError("已取消历史补传")
@@ -1172,13 +1394,26 @@ def antigravity_otel_backfill(setup: Setup) -> None:
         _otlp_kv_str("ai.source", "antigravity"),
         _otlp_kv_bool("ai.backfill", True),
     ]
-    log(f"开始补传 Antigravity 本地历史记录：{len(per_conv)} 个会话（{surface_summary}），共 {total_records} 条（时间范围: {time_range}）")
-    uploaded = 0
-    for conv_id, max_step, recs in per_conv:
-        uploaded += send_otlp_batches(endpoint, api_key, resource_attrs, "ai-gateway-telemetry-backfill", recs)
-        backfill_steps[conv_id] = max_step
-        steps[conv_id] = max(int(steps.get(conv_id, -1)), max_step)
+    total_batches = (total_records + BACKFILL_BATCH_SIZE - 1) // BACKFILL_BATCH_SIZE
+    log(
+        f"开始补传 Antigravity 本地历史记录：{len(per_conv)} 个会话（{surface_summary}），"
+        f"共 {total_records} 条（合批为 {total_batches} 次请求，时间范围: {time_range}）"
+    )
+
+    def _mark_convs(completed: list[tuple[str, int]]) -> None:
+        for conv_id, max_step in completed:
+            backfill_steps[conv_id] = max(int(backfill_steps.get(conv_id, -1)), max_step)
+            steps[conv_id] = max(int(steps.get(conv_id, -1)), max_step)
         _save_json_state(cursor_path, cursor)
+
+    uploaded = send_otlp_packed_groups(
+        endpoint,
+        api_key,
+        resource_attrs,
+        "ai-gateway-telemetry-backfill",
+        per_conv,
+        on_groups_completed=_mark_convs,
+    )
     log(f"Antigravity 历史用量补传完成：已上传 {uploaded} 条记录（涉及 {len(per_conv)} 个会话），脚本版本 {SCRIPT_VERSION}")
 
 
@@ -1363,7 +1598,7 @@ def _scan_codex_rollout(path: Path, prev_lines: int) -> tuple[list[dict[str, Any
     return records, total_lines, timestamps
 
 
-def codex_otel_backfill(setup: Setup) -> None:
+def codex_otel_backfill(setup: Setup, *, auto: bool = False) -> None:
     endpoint, api_key = _resolve_codex_otel_creds(setup)
     default_codex_dir = (setup.home / ".codex").resolve()
     codex_dir = _codex_otel_home(setup)
@@ -1406,7 +1641,7 @@ def codex_otel_backfill(setup: Setup) -> None:
         log(f"预演: 扫描到 {len(rollouts)} 个 Codex 会话文件（含已归档），其中 {len(per_file)} 个文件有 {total_records} 条待补传记录（时间范围: {time_range}）")
         return
 
-    if not setup.args.yes:
+    if not auto and not setup.args.yes:
         log(f"将向 {endpoint} 补传 {total_records} 条 Codex 历史用量记录（来自 {len(per_file)} 个会话文件，时间范围: {time_range}；不扣余额、自动防双算与去重）")
         if input("[aigw] 继续补传吗？[y/N] ").strip().lower() not in {"y", "yes"}:
             raise SetupError("已取消历史补传")
@@ -1416,12 +1651,25 @@ def codex_otel_backfill(setup: Setup) -> None:
         _otlp_kv_str("ai.source", "codex_byoa"),
         _otlp_kv_bool("ai.backfill", True),
     ]
-    log(f"开始补传 Codex 本地历史记录：{len(per_file)} 个会话文件，共 {total_records} 条（时间范围: {time_range}）")
-    uploaded = 0
-    for rel_key, total_lines, recs in per_file:
-        uploaded += send_otlp_batches(endpoint, api_key, resource_attrs, "codex-otel-backfill", recs)
-        file_cursors[rel_key] = total_lines
+    total_batches = (total_records + BACKFILL_BATCH_SIZE - 1) // BACKFILL_BATCH_SIZE
+    log(
+        f"开始补传 Codex 本地历史记录：{len(per_file)} 个会话文件，"
+        f"共 {total_records} 条（合批为 {total_batches} 次请求，时间范围: {time_range}）"
+    )
+
+    def _mark_files(completed: list[tuple[str, int]]) -> None:
+        for rel_key, total_lines in completed:
+            file_cursors[rel_key] = max(int(file_cursors.get(rel_key, 0)), total_lines)
         _save_json_state(cursor_path, cursor)
+
+    uploaded = send_otlp_packed_groups(
+        endpoint,
+        api_key,
+        resource_attrs,
+        "codex-otel-backfill",
+        per_file,
+        on_groups_completed=_mark_files,
+    )
     log(f"Codex 历史用量补传完成：已上传 {uploaded} 条记录（涉及 {len(per_file)} 个会话文件），脚本版本 {SCRIPT_VERSION}")
 
 
@@ -1566,6 +1814,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--auth-mode", choices=("api-key", "legacy"), help="Codex authentication mode")
     parser.add_argument("--websocket", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--skip-doctor", action="store_true", help="skip local Codex verification")
+    parser.add_argument("--skip-backfill", action="store_true", help="skip automatic historical usage backfill after OTel setup")
     remote = parser.add_mutually_exclusive_group()
     remote.add_argument("--verify", dest="verify", action="store_true", help="check gateway connectivity (default)")
     remote.add_argument("--skip-verify", dest="verify", action="store_false", help="skip the post-write connectivity check")
@@ -1623,9 +1872,22 @@ def main() -> int:
                 raise SetupError("已取消配置修改")
         verify = adapter.verify
         apply_files(targets, setup.originals, (lambda: verify(setup)) if verify else None)
+        remote_ok = True
         if args.verify:
-            adapter.remote_verify(setup)
+            remote_ok = adapter.remote_verify(setup)
         log(f"{adapter.name} 配置完成，脚本版本 {SCRIPT_VERSION}")
+        if adapter.backfill is not None and not args.skip_backfill:
+            if remote_ok:
+                log(f"开始自动补传当前客户端（{adapter.name}）本地历史用量...")
+                try:
+                    adapter.backfill(setup, auto=True)
+                except SetupError as exc:
+                    log(
+                        f"警告: 实时上报配置已生效，但自动历史补传未完全完成（{exc}）；已保存断点进度，可稍后单独执行 --backfill 续传",
+                        error=True,
+                    )
+            else:
+                log("提示: 因连通性自检未通过，已跳过自动历史补传；请排查网络或 API Key 后再执行 --backfill", error=True)
         return 0
     except SetupError as exc:
         log(f"错误: {exc}", error=True)

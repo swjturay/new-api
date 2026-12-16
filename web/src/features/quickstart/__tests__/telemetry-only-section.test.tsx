@@ -69,7 +69,7 @@ describe('TelemetryOnlySection', () => {
     // Expanding backfill shows the keyless Antigravity backfill command.
     fireEvent.click(
       screen.getByRole('button', {
-        name: /Backfill local historical usage \(optional\)/i,
+        name: /Manual backfill \/ preview local historical usage \(optional\)/i,
       })
     )
     expect(

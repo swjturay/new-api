@@ -383,10 +383,10 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
             <div className='text-muted-foreground text-xs'>
               {isAntigravity
                 ? t(
-                    'Installs the shared plugin under ~/.gemini/config/plugins/ai-gateway-telemetry/ (and syncs it to any T3 Code Antigravity ACP profiles) plus ~/.aigw/telemetry.json, then runs an OTel connectivity check.'
+                    'Installs the shared plugin under ~/.gemini/config/plugins/ai-gateway-telemetry/ (and syncs it to any T3 Code Antigravity ACP profiles) plus ~/.aigw/telemetry.json, verifies OTel connectivity, and automatically backfills local Antigravity historical usage.'
                   )
                 : t(
-                    'Backs up ~/.codex/config.toml and merges only [otel] settings without changing model_provider, model, or auth.json.'
+                    'Backs up ~/.codex/config.toml, merges only [otel] settings without changing model_provider, model, or auth.json, verifies OTel connectivity, and automatically backfills local Codex historical usage.'
                   )}
             </div>
 
@@ -416,7 +416,9 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
             <CollapsibleTrigger className='hover:bg-muted/50 flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium transition-colors'>
               <span className='flex items-center gap-2'>
                 <History className='text-muted-foreground size-3.5' />
-                <span>{t('Backfill local historical usage (optional)')}</span>
+                <span>
+                  {t('Manual backfill / preview local historical usage (optional)')}
+                </span>
               </span>
               <ChevronDown
                 className={
@@ -443,7 +445,7 @@ export function TelemetryOnlySection(props: TelemetryOnlySectionProps) {
               />
               <p className='text-muted-foreground text-xs'>
                 {t(
-                  'Tip: Run the enable command above first, then run this backfill command. Append --dry-run to preview local conversation and record counts without uploading.'
+                  'Tip: The one-click enable command above already backfills the selected client automatically after setup. Use this command later to resume/re-run backfill, or append --dry-run to preview counts without uploading.'
                 )}
               </p>
             </CollapsibleContent>

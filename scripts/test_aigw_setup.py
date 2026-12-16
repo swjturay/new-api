@@ -827,7 +827,7 @@ class SetupTests(unittest.TestCase):
 
     def test_antigravity_otel_backfill_dry_run_upload_and_idempotent(self):
         with self.otel_server(status=200) as (root, seen):
-            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+            self.run_setup("--yes", "--skip-verify", "--skip-backfill", agent="antigravity-otel", endpoint=root)
             for conv_id, step_ts in (("conv-active", "2026-11-28T01:00:00Z"), ("conv-archived", "2026-11-20T05:30:00Z")):
                 tp = self.home / ".gemini" / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
                 tp.parent.mkdir(parents=True, exist_ok=True)
@@ -854,7 +854,8 @@ class SetupTests(unittest.TestCase):
 
                 out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
                 self.assertIn("已上传 2 条记录", out)
-                self.assertEqual(len(seen), 2)
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(len(seen[0][2]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]), 2)
                 for path, auth, body in seen:
                     self.assertEqual(path, "/otel/v1/logs")
                     self.assertEqual(auth, f"Bearer {API_KEY}")
@@ -864,7 +865,7 @@ class SetupTests(unittest.TestCase):
                 # Second backfill skips already-synced sessions via cursor.
                 again = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
                 self.assertIn("均已同步", again)
-                self.assertEqual(len(seen), 2)
+                self.assertEqual(len(seen), 1)
 
     def test_codex_otel_backfill_prefers_token_usage_record_and_dedups_token_count(self):
         with self.otel_server(status=200) as (root, seen):
@@ -930,22 +931,22 @@ class SetupTests(unittest.TestCase):
 
                 out = self.run_setup("--agent", "codex-otel", "--backfill", "--yes", credentials=False)
                 self.assertIn("已上传 2 条记录", out)
-                self.assertEqual(len(seen), 2)
+                self.assertEqual(len(seen), 1)
                 models_sent = []
                 for _, auth, body in seen:
                     self.assertEqual(auth, f"Bearer {API_KEY}")
-                    rec = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
-                    attrs = {a["key"]: next(iter(a["value"].values())) for a in rec["attributes"]}
-                    self.assertEqual(attrs["event.name"], "codex.sse_event")
-                    self.assertEqual(attrs["event.kind"], "response.completed")
-                    self.assertTrue(attrs["ai.event.id"].startswith("ext-cdx:"))
-                    models_sent.append(attrs["model"])
+                    for rec in body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]:
+                        attrs = {a["key"]: next(iter(a["value"].values())) for a in rec["attributes"]}
+                        self.assertEqual(attrs["event.name"], "codex.sse_event")
+                        self.assertEqual(attrs["event.kind"], "response.completed")
+                        self.assertTrue(attrs["ai.event.id"].startswith("ext-cdx:"))
+                        models_sent.append(attrs["model"])
                 self.assertEqual(sorted(models_sent), ["aigw/gpt-6.3-astra", "gpt-6.2-sol"])
 
                 # Second run is a no-op via file line cursor.
                 again = self.run_setup("--agent", "codex-otel", "--backfill", "--yes", credentials=False)
                 self.assertIn("均已同步", again)
-                self.assertEqual(len(seen), 2)
+                self.assertEqual(len(seen), 1)
 
     def test_backfill_requires_existing_otel_config_and_rejects_gateway_agents(self):
         err_agy = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False, code=1)
@@ -957,7 +958,7 @@ class SetupTests(unittest.TestCase):
 
     def test_antigravity_backfill_recovers_truncated_live_hook_conversation_and_batches_large_transcript(self):
         with self.otel_server(status=200) as (root, seen):
-            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+            self.run_setup("--yes", "--skip-verify", "--skip-backfill", agent="antigravity-otel", endpoint=root)
             # Pre-seed cursor with live Stop hook steps=999 (simulating prior truncation),
             # but no backfill_steps yet -> --backfill must still scan from -1 and recover all steps!
             cursor_path = self.home / ".aigw" / "antigravity-otel-cursor.json"
@@ -1032,7 +1033,7 @@ class SetupTests(unittest.TestCase):
 
     def test_antigravity_otel_cli_and_ide_surfaces_backfill_and_hook(self):
         with self.otel_server(status=200) as (root, seen):
-            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+            self.run_setup("--yes", "--skip-verify", "--skip-backfill", agent="antigravity-otel", endpoint=root)
 
             # Seed App, CLI (antigravity-cli), and IDE (antigravity-ide) transcripts.
             for app_dir, conv_id in (
@@ -1066,9 +1067,12 @@ class SetupTests(unittest.TestCase):
 
                 out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
                 self.assertIn("已上传 3 条记录", out)
+                # All 3 conversations (1 record each) are packed into a single OTLP batch!
+                self.assertEqual(len(seen), 1)
                 surfaces = sorted(
-                    next(a["value"]["stringValue"] for a in b["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"] if a["key"] == "antigravity.surface")
+                    next(a["value"]["stringValue"] for a in rec["attributes"] if a["key"] == "antigravity.surface")
                     for _, _, b in seen
+                    for rec in b["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
                 )
                 self.assertEqual(surfaces, ["app", "cli", "ide"])
 
@@ -1157,7 +1161,7 @@ class SetupTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            self.run_setup("--yes", "--skip-verify", agent="antigravity-otel", endpoint=root)
+            self.run_setup("--yes", "--skip-verify", "--skip-backfill", agent="antigravity-otel", endpoint=root)
 
             # Both T3 Code profiles get plugin.json + hooks.json pointing to the global reporter script.
             global_reporter = self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "scripts" / "report_usage.py"
@@ -1177,9 +1181,11 @@ class SetupTests(unittest.TestCase):
 
                 out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
                 self.assertIn("已上传 2 条记录", out)
+                self.assertEqual(len(seen), 1)
                 surfaces = sorted(
-                    next(a["value"]["stringValue"] for a in b["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"] if a["key"] == "antigravity.surface")
+                    next(a["value"]["stringValue"] for a in rec["attributes"] if a["key"] == "antigravity.surface")
                     for _, _, b in seen
+                    for rec in b["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
                 )
                 self.assertEqual(surfaces, ["acp", "t3-acp"])
 
@@ -1293,6 +1299,286 @@ class SetupTests(unittest.TestCase):
                 overrides={"CODEX_HOME": str(custom_codex)},
             )
             self.assertNotIn("otel", self.config(custom_codex / "config.toml"))
+
+    def test_otel_enable_auto_backfills_only_selected_agent_and_supports_skip(self):
+        # Seed BOTH Antigravity and Codex historical logs beforehand.
+        agy_tp = self.home / ".gemini" / "antigravity" / "brain" / "conv-auto-1" / ".system_generated" / "logs" / "transcript.jsonl"
+        agy_tp.parent.mkdir(parents=True, exist_ok=True)
+        agy_tp.write_text(
+            json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "step_index": 1,
+                "model": "gemini-4-neon-high",
+                "created_at": "2026-12-16T01:00:00Z",
+                "input_tokens": 100,
+                "cache_read_tokens": 200,
+                "cache_write_tokens": 0,
+                "output_tokens": 50,
+            }) + "\n",
+            encoding="utf-8",
+        )
+        codex_rollout = self.home / ".codex" / "sessions" / "2026" / "12" / "16" / "rollout-auto.jsonl"
+        codex_rollout.parent.mkdir(parents=True, exist_ok=True)
+        codex_rollout.write_text(
+            "\n".join([
+                json.dumps({"timestamp": "2026-12-16T01:00:00.000Z", "type": "session_meta", "payload": {"id": "sess-auto-1"}}),
+                json.dumps({"timestamp": "2026-12-16T01:00:05.000Z", "type": "turn_context", "payload": {"model": "gpt-6.2-sol", "effort": "high"}}),
+                json.dumps({
+                    "timestamp": "2026-12-16T01:00:10.000Z",
+                    "type": "event_msg",
+                    "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 200, "cached_input_tokens": 50, "output_tokens": 30, "reasoning_output_tokens": 5}}},
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        with self.otel_server(status=200) as (root, seen):
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                # 1. Enabling antigravity-otel ONLY auto-backfills Antigravity (never touches Codex).
+                out = self.run_setup("--yes", agent="antigravity-otel", endpoint=root)
+                self.assertIn("OTel 上报连通性自检通过", out)
+                self.assertIn("开始自动补传当前客户端（Antigravity Usage Telemetry (OTel only)）本地历史用量", out)
+                self.assertIn("Antigravity 历史用量补传完成：已上传 1 条记录", out)
+                data_posts = [b for _, _, b in seen if b.get("resourceLogs")]
+                self.assertEqual(len(data_posts), 1)
+                res_attrs = {a["key"]: next(iter(a["value"].values())) for a in data_posts[0]["resourceLogs"][0]["resource"]["attributes"]}
+                self.assertEqual(res_attrs["ai.source"], "antigravity")
+                self.assertFalse((self.home / ".aigw" / "codex-otel-backfill-cursor.json").exists())
+
+                # 2. Enabling codex-otel ONLY auto-backfills Codex.
+                seen.clear()
+                out2 = self.run_setup("--yes", agent="codex-otel", endpoint=root)
+                self.assertIn("Codex 历史用量补传完成：已上传 1 条记录", out2)
+                data_posts2 = [b for _, _, b in seen if b.get("resourceLogs")]
+                self.assertEqual(len(data_posts2), 1)
+                res_attrs2 = {a["key"]: next(iter(a["value"].values())) for a in data_posts2[0]["resourceLogs"][0]["resource"]["attributes"]}
+                self.assertEqual(res_attrs2["ai.source"], "codex_byoa")
+
+                # 3. --skip-backfill suppresses automatic backfill on enable.
+                seen.clear()
+                agy_tp2 = self.home / ".gemini" / "antigravity" / "brain" / "conv-auto-2" / ".system_generated" / "logs" / "transcript.jsonl"
+                agy_tp2.parent.mkdir(parents=True, exist_ok=True)
+                agy_tp2.write_text(agy_tp.read_text(encoding="utf-8"), encoding="utf-8")
+                out3 = self.run_setup("--yes", "--skip-backfill", agent="antigravity-otel", endpoint=root)
+                self.assertNotIn("开始自动补传", out3)
+                self.assertEqual([b for _, _, b in seen if b.get("resourceLogs")], [])
+
+        # 4. When remote verify fails (401), auto-backfill is skipped cleanly while keeping local config.
+        with self.otel_server(status=401) as (root, seen):
+            out4 = self.run_setup("--yes", agent="antigravity-otel", endpoint=root)
+            self.assertIn("因连通性自检未通过，已跳过自动历史补传", out4)
+            self.assertEqual(len(seen), 1)  # Only verify request, no backfill POST
+
+    def test_otel_enable_auto_backfill_failure_keeps_realtime_config(self):
+        agy_tp = self.home / ".gemini" / "antigravity" / "brain" / "conv-fail-1" / ".system_generated" / "logs" / "transcript.jsonl"
+        agy_tp.parent.mkdir(parents=True, exist_ok=True)
+        agy_tp.write_text(
+            json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "step_index": 1,
+                "model": "gemini-4-neon-high",
+                "created_at": "2026-12-16T01:00:00Z",
+                "input_tokens": 100,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "output_tokens": 20,
+            }) + "\n",
+            encoding="utf-8",
+        )
+        # First call (verify) returns 200; subsequent backfill calls return 500.
+        statuses = [200, 500, 500, 500]
+        seen = []
+
+        class SeqHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                seen.append(body)
+                code = statuses.pop(0) if statuses else 500
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SeqHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            root = f"http://127.0.0.1:{server.server_address[1]}"
+            with mock.patch.object(setup, "BACKFILL_BATCH_DELAY", 0):
+                out = self.run_setup("--yes", agent="antigravity-otel", endpoint=root)
+                self.assertIn("实时上报配置已生效，但自动历史补传未完全完成", out)
+                self.assertTrue((self.home / ".aigw" / "telemetry.json").is_file())
+                self.assertTrue((self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "hooks.json").is_file())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_backfill_packs_across_conversations_and_retries_429_418_with_throttling(self):
+        # Seed 15 conversations x 10 records = 150 records (should pack into exactly 2 batches: 100 + 50).
+        for cidx in range(15):
+            tp = self.home / ".gemini" / "antigravity" / "brain" / f"conv-pack-{cidx:02d}" / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": sidx + 1,
+                    "model": "gemini-4-neon-high",
+                    "created_at": f"2026-12-16T01:{cidx:02d}:{sidx:02d}Z",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 50,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 20,
+                })
+                for sidx in range(10)
+            ]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        # Server script: batch 1 gets 418 (no Retry-After), then 429 (Retry-After: 25), then 200; batch 2 gets 200.
+        responses = [
+            (418, {}),
+            (429, {"Retry-After": "25"}),
+            (200, {}),
+            (200, {}),
+        ]
+        batch_sizes = []
+
+        class RateLimitHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                code, extra_headers = responses.pop(0) if responses else (200, {})
+                if code == 200 and body.get("resourceLogs"):
+                    batch_sizes.append(len(body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]))
+                self.send_response(code)
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RateLimitHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            root = f"http://127.0.0.1:{server.server_address[1]}"
+            self.run_setup("--yes", "--skip-verify", "--skip-backfill", agent="antigravity-otel", endpoint=root)
+            sleeps = []
+            with mock.patch.object(setup.time, "sleep", side_effect=lambda s: sleeps.append(s)):
+                out = self.run_setup("--agent", "antigravity-otel", "--backfill", "--yes", credentials=False)
+            self.assertIn("合批为 2 次请求", out)
+            self.assertIn("触发限流（HTTP 418）", out)
+            self.assertIn("触发限流（HTTP 429）", out)
+            self.assertIn("已上传 150 条记录", out)
+            self.assertEqual(batch_sizes, [100, 50])
+            # Expect 3 sleeps: ~15-18s (418), ~25-28s (429 Retry-After: 25), and 1.5s throttled inter-batch delay!
+            self.assertEqual(len(sleeps), 3, sleeps)
+            self.assertTrue(15.0 <= sleeps[0] <= 18.0, sleeps)
+            self.assertTrue(25.0 <= sleeps[1] <= 28.0, sleeps)
+            self.assertEqual(sleeps[2], setup.BACKFILL_THROTTLED_DELAY)
+            cursor = json.loads((self.home / ".aigw" / "antigravity-otel-cursor.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(cursor["backfill_steps"]), 15)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_report_usage_short_retries_418_429_and_queues_pending_on_long_retry_after(self):
+        # Set up plugin first without backfill.
+        responses = [
+            (418, {"Retry-After": "0"}),
+            (200, {}),
+            (429, {"Retry-After": "60"}),
+        ]
+        delivered = []
+
+        class HookHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                code, extra_headers = responses.pop(0) if responses else (200, {})
+                if code == 200 and body.get("resourceLogs"):
+                    delivered.append(body)
+                self.send_response(code)
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HookHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            root = f"http://127.0.0.1:{server.server_address[1]}"
+            self.run_setup("--yes", "--skip-verify", "--skip-backfill", agent="antigravity-otel", endpoint=root)
+            reporter = self.home / ".gemini" / "config" / "plugins" / "ai-gateway-telemetry" / "scripts" / "report_usage.py"
+            hook_env = dict(self.env)
+            hook_env.pop("AIGW_SETUP_API_KEY", None)
+            hook_env.pop("AIGW_SETUP_ENDPOINT", None)
+
+            # Case 1: 418 with Retry-After: 0 -> short retry succeeds immediately.
+            tp1 = self.home / ".gemini" / "antigravity" / "brain" / "conv-rl-ok" / ".system_generated" / "logs" / "transcript.jsonl"
+            tp1.parent.mkdir(parents=True, exist_ok=True)
+            tp1.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "step_index": 1,
+                    "model": "gemini-4-neon-high",
+                    "created_at": "2026-12-16T02:00:00Z",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 20,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            proc1 = subprocess.run(
+                [sys.executable, str(reporter)],
+                input=json.dumps({"conversationId": "conv-rl-ok", "transcriptPath": str(tp1)}),
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc1.returncode, 0, proc1.stderr)
+            self.assertEqual(proc1.stdout.strip(), "{}")
+            self.assertEqual(len(delivered), 1)
+
+            # Case 2: 429 with Retry-After: 60 (exceeds 7s hook budget) -> fails open fast and queues into pending.
+            tp2 = self.home / ".gemini" / "antigravity" / "brain" / "conv-rl-queue" / ".system_generated" / "logs" / "transcript.jsonl"
+            tp2.parent.mkdir(parents=True, exist_ok=True)
+            tp2.write_text(tp1.read_text(encoding="utf-8"), encoding="utf-8")
+            started = setup.time.monotonic()
+            proc2 = subprocess.run(
+                [sys.executable, str(reporter)],
+                input=json.dumps({"conversationId": "conv-rl-queue", "transcriptPath": str(tp2)}),
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            elapsed = setup.time.monotonic() - started
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertEqual(proc2.stdout.strip(), "{}")
+            self.assertLess(elapsed, 3.0)
+            cursor = json.loads((self.home / ".aigw" / "antigravity-otel-cursor.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(cursor["pending"]), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":
