@@ -19,6 +19,7 @@ import (
 
 const (
 	ErrorCodePreOutputOverload          types.ErrorCode = "pre_output_overload"
+	ErrorCodeConcurrencyQueueTimeout    types.ErrorCode = "concurrency_queue_timeout"
 	ErrorCodeAccountCapacityUnavailable types.ErrorCode = "account_capacity_unavailable"
 	ErrorCodeInvalidEncryptedContent    types.ErrorCode = "invalid_encrypted_content"
 	MaxPreOutputSwitches                                = 4
@@ -131,11 +132,34 @@ func ChannelSkipsOverloadCooldown(c *gin.Context, relayInfo *relaycommon.RelayIn
 	return false
 }
 
+func IsPreOutputSwitchError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	code := err.GetErrorCode()
+	return code == ErrorCodePreOutputOverload || code == ErrorCodeConcurrencyQueueTimeout
+}
+
+func IsConcurrencyQueueTimeout(upstream types.OpenAIError) bool {
+	code, _ := upstream.Code.(string)
+	for _, kind := range []string{code, upstream.Type} {
+		if strings.EqualFold(strings.TrimSpace(kind), "concurrency_queue_timeout") {
+			return true
+		}
+	}
+	message := strings.ToLower(upstream.Message)
+	return strings.Contains(message, "concurrency_queue_timeout") ||
+		strings.Contains(message, "waiting for available concurrency")
+}
+
 func IsUpstreamOverload(upstream types.OpenAIError, status int) bool {
+	if IsConcurrencyQueueTimeout(upstream) {
+		return false
+	}
 	code, _ := upstream.Code.(string)
 	for _, kind := range []string{code, upstream.Type} {
 		switch strings.ToLower(kind) {
-		case "server_is_overloaded", "slow_down", "overloaded_error", "service_unavailable_error", "account_capacity_unavailable", "concurrency_queue_timeout":
+		case "server_is_overloaded", "slow_down", "overloaded_error", "service_unavailable_error", "account_capacity_unavailable":
 			return true
 		case "quota_exhausted", "usage_limit_reached", "insufficient_quota", "context_length_exceeded", "invalid_request_error":
 			return false
@@ -146,9 +170,15 @@ func IsUpstreamOverload(upstream types.OpenAIError, status int) bool {
 	}
 	message := strings.ToLower(upstream.Message)
 	return strings.Contains(message, "overloaded") || strings.Contains(message, "too many concurrent") ||
-		strings.Contains(message, "concurrency limit") || strings.Contains(message, "waiting for available concurrency") ||
-		strings.Contains(message, "concurrency_queue_timeout") || (strings.Contains(message, "try again later") &&
+		strings.Contains(message, "concurrency limit") || (strings.Contains(message, "try again later") &&
 		(strings.Contains(message, "server") || strings.Contains(message, "capacity")))
+}
+
+func PreOutputQueueTimeout(message string) *types.NewAPIError {
+	if message == "" {
+		message = "Timed out waiting for available concurrency in the gateway."
+	}
+	return types.NewOpenAIError(errors.New(message), ErrorCodeConcurrencyQueueTimeout, http.StatusServiceUnavailable)
 }
 
 func PreOutputOverload(c *gin.Context, message string) *types.NewAPIError {

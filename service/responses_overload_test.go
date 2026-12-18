@@ -87,8 +87,11 @@ func TestCapacityCooldownAndRetryAfterParsing(t *testing.T) {
 
 		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "server_is_overloaded", Type: "service_unavailable_error"}, 0))
 		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "account_capacity_unavailable", Type: "openai_error"}, 0))
-		assert.True(t, IsUpstreamOverload(types.OpenAIError{Code: "concurrency_queue_timeout"}, 0))
-		assert.True(t, IsUpstreamOverload(types.OpenAIError{Message: "Timed out waiting for available concurrency in the gateway."}, 0))
+		assert.True(t, IsConcurrencyQueueTimeout(types.OpenAIError{Code: "concurrency_queue_timeout"}))
+		assert.True(t, IsConcurrencyQueueTimeout(types.OpenAIError{Message: "Timed out waiting for available concurrency in the gateway."}))
+		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "concurrency_queue_timeout"}, 0))
+		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "concurrency_queue_timeout"}, http.StatusServiceUnavailable))
+		assert.False(t, IsUpstreamOverload(types.OpenAIError{Message: "Timed out waiting for available concurrency in the gateway."}, 0))
 		assert.False(t, IsUpstreamOverload(types.OpenAIError{Code: "context_length_exceeded", Message: "context too long"}, 400))
 	})
 }
@@ -142,6 +145,39 @@ func TestSkipOverloadCooldownSetting(t *testing.T) {
 		ProcessChannelError(c, types.ChannelError{ChannelId: chID}, err, nil)
 		assert.True(t, IsChannelCoolingDown(chID), "account_capacity_unavailable must still trigger cooldown")
 	})
+}
+
+func TestConcurrencyQueueTimeoutSkipsCooldownAndSessionBreaker(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const chID = 998884
+	channelCooldowns.Delete(chID)
+	t.Cleanup(func() { channelCooldowns.Delete(chID) })
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.SetContextKey(c, constant.ContextKeyOpenAISessionSeed, "seed-queue-timeout")
+
+	err := PreOutputQueueTimeout("")
+	assert.Equal(t, ErrorCodeConcurrencyQueueTimeout, err.GetErrorCode())
+	assert.Equal(t, http.StatusServiceUnavailable, err.StatusCode)
+	assert.True(t, IsPreOutputSwitchError(err))
+	assert.False(t, ShouldTransientCooldown(err))
+	assert.False(t, ShouldDisableChannel(err))
+	assert.False(t, IsSessionOverloadError(err))
+	assert.False(t, IsUpstreamSessionOverload(types.OpenAIError{Code: "concurrency_queue_timeout", Type: "service_unavailable_error"}, http.StatusServiceUnavailable))
+
+	decision := DecideRelayRetry(c, err, 0)
+	assert.Equal(t, "retry", decision.Action)
+	assert.Equal(t, string(ErrorCodeConcurrencyQueueTimeout), decision.Reason)
+
+	ProcessChannelError(c, types.ChannelError{ChannelId: chID, AutoBan: true}, err, nil)
+	assert.False(t, IsChannelCoolingDown(chID), "concurrency_queue_timeout must not cool down the channel")
+
+	RecordPolicyFailure(c, chID, err, decision)
+	events := RequestPolicy(c).Events()
+	require.NotEmpty(t, events)
+	assert.Equal(t, "unchanged", events[len(events)-1].Health)
 }
 
 func TestInvalidEncryptedContentDetectionAndRetry(t *testing.T) {

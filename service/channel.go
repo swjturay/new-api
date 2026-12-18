@@ -74,7 +74,7 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if !common.AutomaticDisableChannelEnabled {
 		return false
 	}
-	if err == nil || err.GetErrorCode() == ErrorCodePreOutputOverload || IsInvalidEncryptedContentError(err) {
+	if err == nil || IsPreOutputSwitchError(err) || IsInvalidEncryptedContentError(err) {
 		return false
 	}
 	// Channel key and config errors fail for every request, so they disable.

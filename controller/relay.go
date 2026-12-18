@@ -271,7 +271,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if decision.Action != "retry" {
 			break
 		}
-		if newAPIError.GetErrorCode() == service.ErrorCodePreOutputOverload {
+		if service.IsPreOutputSwitchError(newAPIError) {
 			common.SetContextKey(c, constant.ContextKeyPreOutputSwitches, common.GetContextKeyInt(c, constant.ContextKeyPreOutputSwitches)+1)
 			retryParam.ExcludeChannelIDs = attempted
 			if retryParam.TokenGroup == "auto" {

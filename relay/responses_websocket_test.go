@@ -898,4 +898,8 @@ func TestResponsesWSOverloadCooldownHelpers(t *testing.T) {
 
 	assert.False(t, maybeCooldownResponsesWSOverload(c, chBusiness, &types.OpenAIError{Type: "invalid_request_error", Code: "context_length_exceeded"}, 400, nil))
 	assert.False(t, service.IsChannelCoolingDown(chBusiness))
+
+	const chQueueTimeout = 998813
+	assert.True(t, maybeCooldownResponsesWSOverload(c, chQueueTimeout, &types.OpenAIError{Type: "concurrency_queue_timeout", Code: "concurrency_queue_timeout", Message: "Timed out waiting for available concurrency in the gateway."}, http.StatusServiceUnavailable, nil))
+	assert.False(t, service.IsChannelCoolingDown(chQueueTimeout))
 }

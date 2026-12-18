@@ -24,7 +24,7 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
-	if err.GetErrorCode() == ErrorCodePreOutputOverload {
+	if IsPreOutputSwitchError(err) {
 		if c.Writer.Written() || c.Request.Context().Err() != nil {
 			return PolicyDecision{Action: "stop", Reason: "response_started_or_client_gone", Source: "system"}
 		}
@@ -38,7 +38,7 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 			return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 		}
 		if !ShouldSkipRetryAfterChannelAffinityFailure(c) {
-			return PolicyDecision{Action: "retry", Reason: "pre_output_overload", Source: "routing"}
+			return PolicyDecision{Action: "retry", Reason: string(err.GetErrorCode()), Source: "routing"}
 		}
 	}
 	if IsInvalidEncryptedContentError(err) {

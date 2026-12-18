@@ -59,7 +59,9 @@ func scanResponses(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 			switch event.Type {
 			case "error", "response.error", "response.failed":
 				upstream := parseResponsesEventError(data)
-				if service.IsUpstreamOverload(upstream, 0) {
+				if service.IsConcurrencyQueueTimeout(upstream) {
+					failure = service.PreOutputQueueTimeout(upstream.Message)
+				} else if service.IsUpstreamOverload(upstream, 0) {
 					failure = service.PreOutputOverload(c, upstream.Message)
 				} else if service.IsInvalidEncryptedContent(upstream) {
 					failure = service.PreOutputInvalidEncryptedContent(upstream)

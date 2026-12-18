@@ -688,7 +688,14 @@ func parseResponsesWSOverloadRetryAfter(raw []byte) time.Duration {
 }
 
 func maybeCooldownResponsesWSOverload(c *gin.Context, channelID int, upstream *types.OpenAIError, status int, raw []byte) bool {
-	if channelID <= 0 || upstream == nil || !service.IsUpstreamOverload(*upstream, status) {
+	if channelID <= 0 || upstream == nil {
+		return false
+	}
+	if service.IsConcurrencyQueueTimeout(*upstream) {
+		logger.LogWarn(c, common.LogText("responses websocket channel #%d concurrency queue timeout (code=%v, type=%s), skipping cooldown", channelID, upstream.Code, upstream.Type))
+		return true
+	}
+	if !service.IsUpstreamOverload(*upstream, status) {
 		return false
 	}
 	if service.IsUpstreamSessionOverload(*upstream, status) {

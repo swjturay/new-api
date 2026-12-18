@@ -269,7 +269,7 @@ func ResolveSaltedOpenAISessionID(c *gin.Context, tenant, rawSeed string) (effec
 // Account-pool exhaustion ("no eligible account" / account_capacity_unavailable)
 // is explicitly excluded so pool outages do not unnecessarily bust prompt caches.
 func IsSessionOverloadError(err *types.NewAPIError) bool {
-	if err == nil || IsAccountCapacityUnavailable(err) {
+	if err == nil || IsAccountCapacityUnavailable(err) || err.GetErrorCode() == ErrorCodeConcurrencyQueueTimeout {
 		return false
 	}
 	if err.GetErrorCode() == ErrorCodePreOutputOverload {
@@ -290,6 +290,9 @@ func IsSessionOverloadError(err *types.NewAPIError) bool {
 // IsUpstreamSessionOverload matches OpenAI upstream overload signals while
 // excluding gateway pool-exhaustion signals (account_capacity_unavailable / no eligible account).
 func IsUpstreamSessionOverload(upstream types.OpenAIError, status int) bool {
+	if IsConcurrencyQueueTimeout(upstream) {
+		return false
+	}
 	code, _ := upstream.Code.(string)
 	for _, kind := range []string{code, upstream.Type} {
 		switch strings.ToLower(strings.TrimSpace(kind)) {

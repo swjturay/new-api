@@ -167,8 +167,13 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		}
 		// Keep CPR's quota signal available to the relay error handler.
 		cprQuota := resp.StatusCode == http.StatusServiceUnavailable && isCPRQuotaSignal("", "", envelope.Error.Message)
-		if !cprQuota && IsUpstreamOverload(envelope.Error, resp.StatusCode) {
-			return PreOutputOverload(responses, message)
+		if !cprQuota {
+			if IsConcurrencyQueueTimeout(envelope.Error) {
+				return PreOutputQueueTimeout(message)
+			}
+			if IsUpstreamOverload(envelope.Error, resp.StatusCode) {
+				return PreOutputOverload(responses, message)
+			}
 		}
 	}
 
@@ -212,7 +217,7 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 }
 
 func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) {
-	if newApiErr == nil || newApiErr.GetErrorCode() == ErrorCodePreOutputOverload {
+	if newApiErr == nil || IsPreOutputSwitchError(newApiErr) {
 		return
 	}
 	if statusCodeMappingStr == "" || statusCodeMappingStr == "{}" {
