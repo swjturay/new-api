@@ -29,17 +29,39 @@ export const loginFormSchema = z.object({
   password: z.string().min(1, 'Please enter your password'),
 })
 
-export const registerFormSchema = z
-  .object({
-    username: z.string().min(1, 'Please enter your username'),
-    email: z.string().optional(),
-    password: accountPasswordSchema,
-    confirmPassword: z.string().min(1, 'Please confirm your password'),
-  })
-  .refine((data) => data.password === data.confirmPassword, {
-    message: "Passwords don't match.",
-    path: ['confirmPassword'],
-  })
+export const USERNAME_MAX_LENGTH = 20
+
+export function deriveUsernamePreviewFromEmail(email: string): string {
+  const normalized = email.trim().toLowerCase()
+  const atIndex = normalized.indexOf('@')
+  if (atIndex <= 0) return ''
+  const local = normalized.slice(0, atIndex).trim()
+  return [...local].slice(0, USERNAME_MAX_LENGTH).join('')
+}
+
+export function createRegisterFormSchema(emailVerificationRequired: boolean) {
+  return z
+    .object({
+      username: emailVerificationRequired
+        ? z.string().optional()
+        : z.string().min(1, 'Please enter your username'),
+      email: emailVerificationRequired
+        ? z
+            .string()
+            .trim()
+            .min(1, 'Please enter your email')
+            .email('Please enter a valid email address')
+        : z.string().optional(),
+      password: accountPasswordSchema,
+      confirmPassword: z.string().min(1, 'Please confirm your password'),
+    })
+    .refine((data) => data.password === data.confirmPassword, {
+      message: "Passwords don't match.",
+      path: ['confirmPassword'],
+    })
+}
+
+export const registerFormSchema = createRegisterFormSchema(false)
 
 export const forgotPasswordFormSchema = z.object({
   email: z.string().email({

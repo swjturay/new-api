@@ -45,7 +45,10 @@ import { Label } from '@/components/ui/label'
 import { register, wechatLoginByCode } from '@/features/auth/api'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
-import { registerFormSchema } from '@/features/auth/constants'
+import {
+  createRegisterFormSchema,
+  deriveUsernamePreviewFromEmail,
+} from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useEmailVerification } from '@/features/auth/hooks/use-email-verification'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
@@ -92,8 +95,14 @@ export function SignUpForm({
     validateTurnstile,
   })
 
-  const form = useForm<z.infer<typeof registerFormSchema>>({
-    resolver: zodResolver(registerFormSchema),
+  const emailVerificationRequired = !!status?.email_verification
+  const formSchema = useMemo(
+    () => createRegisterFormSchema(emailVerificationRequired),
+    [emailVerificationRequired]
+  )
+
+  const form = useForm<z.infer<typeof formSchema>>({
+    resolver: zodResolver(formSchema),
     defaultValues: {
       username: '',
       email: '',
@@ -107,8 +116,11 @@ export function SignUpForm({
     name: 'confirmPassword',
   })
 
-  const emailValue = form.watch('email')
-  const emailVerificationRequired = !!status?.email_verification
+  const emailValue = useWatch({ control: form.control, name: 'email' }) || ''
+  const derivedUsernamePreview = useMemo(
+    () => deriveUsernamePreviewFromEmail(emailValue),
+    [emailValue]
+  )
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -148,7 +160,7 @@ export function SignUpForm({
     }
   }, [])
 
-  async function onSubmit(data: z.infer<typeof registerFormSchema>) {
+  async function onSubmit(data: z.infer<typeof formSchema>) {
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
       return
@@ -171,7 +183,7 @@ export function SignUpForm({
     setIsLoading(true)
     try {
       const res = await register({
-        username: data.username,
+        username: emailVerificationRequired ? undefined : data.username,
         password: data.password,
         email: data.email || undefined,
         verification_code: verificationCode || undefined,
@@ -180,7 +192,17 @@ export function SignUpForm({
       })
 
       if (res?.success) {
-        toast.success(t('Account created! Please sign in'))
+        const createdUsername = res.data?.username
+        if (createdUsername && emailVerificationRequired) {
+          toast.success(
+            t(
+              'Account created (username: {{username}}). Sign in with your username or email.',
+              { username: createdUsername }
+            )
+          )
+        } else {
+          toast.success(t('Account created! Please sign in'))
+        }
         redirectToLogin()
       } else {
         handleServerError(createServerError(res, t('Failed to create account')))
@@ -260,20 +282,82 @@ export function SignUpForm({
         className={cn('grid gap-4', className)}
         {...props}
       >
-        {/* Username Field */}
-        <FormField
-          control={form.control}
-          name='username'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('Username')}</FormLabel>
-              <FormControl>
-                <Input placeholder={t('Enter your username')} {...field} />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        {/* Email Verification Section (first when enabled; username is derived from email prefix) */}
+        {emailVerificationRequired ? (
+          <>
+            {/* Email Field */}
+            <FormField
+              control={form.control}
+              name='email'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>
+                    {t('Email (required for verification)')}
+                  </FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder={t('name@example.com')}
+                      type='email'
+                      autoComplete='email'
+                      {...field}
+                    />
+                  </FormControl>
+                  <p className='text-muted-foreground text-xs'>
+                    {derivedUsernamePreview
+                      ? t(
+                          'Username will be generated from your email prefix: {{username}}',
+                          { username: derivedUsernamePreview }
+                        )
+                      : t(
+                          'Your username will be automatically generated from the part before @.'
+                        )}
+                  </p>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            {/* Verification Code Field */}
+            <div className='flex items-end gap-2'>
+              <div className='flex-1'>
+                <Input
+                  placeholder={t('Verification code')}
+                  value={verificationCode}
+                  onChange={(e) => setVerificationCode(e.target.value)}
+                />
+              </div>
+              <Button
+                variant='outline'
+                type='button'
+                disabled={
+                  isLoading ||
+                  isSendingCode ||
+                  isActive ||
+                  !emailValue ||
+                  !turnstileReady
+                }
+                onClick={handleSendVerificationCode}
+              >
+                {verificationCodeAction}
+              </Button>
+            </div>
+          </>
+        ) : (
+          /* Username Field (only shown when email verification is disabled) */
+          <FormField
+            control={form.control}
+            name='username'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Username')}</FormLabel>
+                <FormControl>
+                  <Input placeholder={t('Enter your username')} {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
 
         {/* Password Field */}
         <FormField
@@ -322,57 +406,6 @@ export function SignUpForm({
             </FormItem>
           )}
         />
-
-        {/* Email Verification Section */}
-        {emailVerificationRequired && (
-          <>
-            {/* Email Field */}
-            <FormField
-              control={form.control}
-              name='email'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>
-                    {t('Email (required for verification)')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t('name@example.com')}
-                      type='email'
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            {/* Verification Code Field */}
-            <div className='flex items-end gap-2'>
-              <div className='flex-1'>
-                <Input
-                  placeholder={t('Verification code')}
-                  value={verificationCode}
-                  onChange={(e) => setVerificationCode(e.target.value)}
-                />
-              </div>
-              <Button
-                variant='outline'
-                type='button'
-                disabled={
-                  isLoading ||
-                  isSendingCode ||
-                  isActive ||
-                  !emailValue ||
-                  !turnstileReady
-                }
-                onClick={handleSendVerificationCode}
-              >
-                {verificationCodeAction}
-              </Button>
-            </div>
-          </>
-        )}
 
         {/* Turnstile */}
         {isTurnstileEnabled && (

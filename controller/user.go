@@ -214,6 +214,71 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
+func deriveBaseUsernameFromEmail(email string) string {
+	normalized := model.NormalizeEmail(email)
+	local, _, ok := strings.Cut(normalized, "@")
+	if !ok {
+		return ""
+	}
+	return truncateRunes(strings.TrimSpace(local), model.UserNameMaxLength)
+}
+
+func truncateRunes(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen])
+}
+
+func buildSuffixedUsername(base string, seq int) string {
+	if seq <= 1 {
+		return truncateRunes(base, model.UserNameMaxLength)
+	}
+	suffix := "-" + strconv.Itoa(seq)
+	maxBaseLen := model.UserNameMaxLength - len([]rune(suffix))
+	if maxBaseLen < 1 {
+		maxBaseLen = 1
+	}
+	return truncateRunes(base, maxBaseLen) + suffix
+}
+
+func allocateUsernameFromEmail(email string) (string, error) {
+	base := deriveBaseUsernameFromEmail(email)
+	if base == "" {
+		return "", errors.New("empty email local part")
+	}
+	for seq := 1; seq <= 1000; seq++ {
+		candidate := buildSuffixedUsername(base, seq)
+		exist, err := model.CheckUserExistOrDeleted(candidate, "")
+		if err != nil {
+			return "", err
+		}
+		if !exist {
+			return candidate, nil
+		}
+	}
+	for range 16 {
+		suffix := "-" + strings.ToLower(common.GetRandomString(4))
+		maxBaseLen := model.UserNameMaxLength - len([]rune(suffix))
+		if maxBaseLen < 1 {
+			maxBaseLen = 1
+		}
+		candidate := truncateRunes(base, maxBaseLen) + suffix
+		exist, err := model.CheckUserExistOrDeleted(candidate, "")
+		if err != nil {
+			return "", err
+		}
+		if !exist {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("failed to allocate unique username")
+}
+
 func Register(c *gin.Context) {
 	if !common.RegisterEnabled {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
@@ -229,23 +294,28 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	rawPassword := user.Password
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = model.NormalizeEmail(user.Email)
-	if user.Username == "" {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if err := common.Validate.Struct(&user); err != nil {
-		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
-		return
-	}
 	if common.EmailVerificationEnabled {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
 			return
 		}
-		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
-			common.ApiErrorT(c, "Verification code is incorrect or has expired")
+		validatedEmail, validateErr := service.ValidateAccountEmail(user.Email)
+		if validateErr != nil {
+			writeSecurityOperationError(c, validateErr)
+			return
+		}
+		user.Email = validatedEmail
+		// Automatically derive username from email local part (before '@').
+		user.Username = deriveBaseUsernameFromEmail(user.Email)
+		if user.Username == "" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if err := common.Validate.Struct(&user); err != nil {
+			common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 			return
 		}
 		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
@@ -256,52 +326,91 @@ func Register(c *gin.Context) {
 			common.ApiErrorT(c, "Database error, please contact the administrator")
 			return
 		}
-	}
-	emailForExistCheck := ""
-	if common.EmailVerificationEnabled {
-		emailForExistCheck = user.Email
-	}
-	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
-	if err != nil {
-		common.ApiErrorT(c, "Database error, please contact the administrator")
-		common.SysLog(common.LogText("CheckUserExistOrDeleted error: %v", err))
-		return
-	}
-	if exist {
-		common.ApiErrorT(c, "Username already exists or has been deleted")
-		return
+		allocatedUsername, allocErr := allocateUsernameFromEmail(user.Email)
+		if allocErr != nil {
+			common.SysLog(common.LogText("allocateUsernameFromEmail error: %v", allocErr))
+			common.ApiErrorT(c, "Database error, please contact the administrator")
+			return
+		}
+		user.Username = allocatedUsername
+		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
+			common.ApiErrorT(c, "Verification code is incorrect or has expired")
+			return
+		}
+	} else {
+		if user.Username == "" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if err := common.Validate.Struct(&user); err != nil {
+			common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
+			return
+		}
+		exist, err := model.CheckUserExistOrDeleted(user.Username, "")
+		if err != nil {
+			common.ApiErrorT(c, "Database error, please contact the administrator")
+			common.SysLog(common.LogText("CheckUserExistOrDeleted error: %v", err))
+			return
+		}
+		if exist {
+			common.ApiErrorT(c, "Username already exists or has been deleted")
+			return
+		}
 	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
 	inviterId, _ := model.GetUserIdByAffCode(affCode)
-	cleanUser := model.User{
-		Username:    user.Username,
-		Password:    user.Password,
-		DisplayName: user.Username,
-		InviterId:   inviterId,
-		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
-	}
+	maxAttempts := 1
 	if common.EmailVerificationEnabled {
-		cleanUser.Email = user.Email
+		maxAttempts = 5
 	}
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := cleanUser.InsertWithTx(tx, inviterId); err != nil {
-			return err
+	var cleanUser model.User
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		cleanUser = model.User{
+			Username:    user.Username,
+			Password:    rawPassword,
+			DisplayName: user.Username,
+			InviterId:   inviterId,
+			Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 		}
-		ids := setting.GetDefaultRegisterSubscriptionPlanIDs()
-		if len(ids) == 0 || !operation_setting.IsPaymentComplianceConfirmed() {
-			return nil
+		if common.EmailVerificationEnabled {
+			cleanUser.Email = user.Email
 		}
-		plans, err := model.RegistrationPlans(tx, ids)
-		if err != nil {
-			return err
-		}
-		for i := range plans {
-			if _, err := model.CreateUserSubscriptionFromPlanTx(tx, cleanUser.Id, &plans[i], "register"); err != nil {
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := cleanUser.InsertWithTx(tx, inviterId); err != nil {
 				return err
 			}
+			ids := setting.GetDefaultRegisterSubscriptionPlanIDs()
+			if len(ids) == 0 || !operation_setting.IsPaymentComplianceConfirmed() {
+				return nil
+			}
+			plans, err := model.RegistrationPlans(tx, ids)
+			if err != nil {
+				return err
+			}
+			for i := range plans {
+				if _, err := model.CreateUserSubscriptionFromPlanTx(tx, cleanUser.Id, &plans[i], "register"); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			break
 		}
-		return nil
-	})
+		if errors.Is(err, model.ErrEmailAlreadyTaken) {
+			break
+		}
+		if common.EmailVerificationEnabled && attempt+1 < maxAttempts {
+			if taken, checkErr := model.CheckUserExistOrDeleted(cleanUser.Username, ""); checkErr == nil && taken {
+				nextUsername, allocErr := allocateUsernameFromEmail(user.Email)
+				if allocErr == nil {
+					user.Username = nextUsername
+					continue
+				}
+			}
+		}
+		break
+	}
 	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
@@ -345,6 +454,9 @@ func Register(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
+		"data": gin.H{
+			"username": cleanUser.Username,
+		},
 	})
 	return
 }

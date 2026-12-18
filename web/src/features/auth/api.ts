@@ -39,6 +39,7 @@ import type {
   Login2FAResponse,
   TwoFAPayload,
   RegisterPayload,
+  RegisterResponseData,
   ApiResponse,
 } from './types'
 
@@ -247,10 +248,16 @@ export async function telegramLogin(
 // ----------------------------------------------------------------------------
 
 // User registration
-export async function register(payload: RegisterPayload): Promise<ApiResponse> {
-  const res = await api.post(`/api/user/register`, payload, {
-    params: { turnstile: payload.turnstile ?? '' },
-  })
+export async function register(
+  payload: RegisterPayload
+): Promise<ApiResponse<RegisterResponseData>> {
+  const res = await api.post<ApiResponse<RegisterResponseData>>(
+    `/api/user/register`,
+    payload,
+    {
+      params: { turnstile: payload.turnstile ?? '' },
+    }
+  )
   return res.data
 }
 

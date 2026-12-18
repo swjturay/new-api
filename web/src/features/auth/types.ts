@@ -37,12 +37,16 @@ export interface TwoFAPayload {
 }
 
 export interface RegisterPayload {
-  username: string
+  username?: string
   password: string
   email?: string
   verification_code?: string
   aff_code?: string
   turnstile?: string
+}
+
+export interface RegisterResponseData {
+  username?: string
 }
 
 export interface PasswordResetPayload {
