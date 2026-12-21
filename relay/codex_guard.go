@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -27,8 +28,16 @@ var allowedCodexUserAgentPrefixes = []string{
 	"t3 code/",
 }
 
+// allowedCodexUserAgentPatterns matches Codex app-server wrapper User-Agents
+// whose product prefix overlaps with non-Codex clients (e.g.
+// "antigravity/hub/2.39.0" stays blocked while Codex app-server sends
+// "Antigravity/0.179.0-alpha.5.1 (Mac OS 27.0.1; arm64) dumb (Antigravity; 1.0.6)").
+var allowedCodexUserAgentPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^antigravity/\d+\.\d+\.\d+[^\s]* \([^;()]+;[^()]+\)(?:\s+.*)?$`),
+}
+
 // IsAllowedCodexUserAgent reports whether rawUA matches an approved Codex client
-// User-Agent prefix.
+// User-Agent prefix or Codex app-server pattern.
 func IsAllowedCodexUserAgent(rawUA string) bool {
 	lower := strings.ToLower(strings.TrimSpace(rawUA))
 	if lower == "" {
@@ -36,6 +45,11 @@ func IsAllowedCodexUserAgent(rawUA string) bool {
 	}
 	for _, prefix := range allowedCodexUserAgentPrefixes {
 		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	for _, pattern := range allowedCodexUserAgentPatterns {
+		if pattern.MatchString(lower) {
 			return true
 		}
 	}

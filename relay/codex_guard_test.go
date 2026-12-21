@@ -26,6 +26,8 @@ func TestValidateCodexClientAccess(t *testing.T) {
 		"codex-cli/0.174.0",
 		"multica-agent-sdk/0.166.0-alpha.5.1 (Windows 10.0.26300; x86_64)",
 		"T3 Code/0.167.0 (Mac OS 27.2.1; arm64) unknown (codex_exec; 0.167.0)",
+		"Antigravity/0.179.0-alpha.5.1 (Mac OS 27.0.1; arm64) dumb (Antigravity; 1.0.6)",
+		"Antigravity/0.179.0 (Windows 10.0.26300; x86_64) unknown (Antigravity; 1.0.6)",
 	}
 	for _, ua := range allowedUAs {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -46,6 +48,7 @@ func TestValidateCodexClientAccess(t *testing.T) {
 		"claude-cli/2.1.337 (external, cli)",
 		"ZCode/4.2.0 ai-sdk/provider-utils/4.0.39",
 		"antigravity/hub/2.39.0",
+		"Antigravity/1.0.6",
 		"deepseek-harness/0.2.2-rc.5",
 		"python-requests/2.34.2",
 		"Python-urllib/3.11",
