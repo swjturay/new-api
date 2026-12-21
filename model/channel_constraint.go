@@ -11,6 +11,7 @@ import (
 
 var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterExcludeChannels,
+	dto.FilterMaxPriority,
 	dto.FilterRequestPath,
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
@@ -96,6 +97,8 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 	case dto.FilterExcludeChannels:
 		_, excluded := filter.ExcludedIDs[ch.Id]
 		return !excluded
+	case dto.FilterMaxPriority:
+		return filter.MaxPriority == nil || ch.GetPriority() <= *filter.MaxPriority
 	case dto.FilterRequestPath:
 		if filter.RequestPath == "" {
 			return true

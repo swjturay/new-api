@@ -322,6 +322,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		if service.IsAccountCapacityUnavailable(newAPIError) || newAPIError.StatusCode == http.StatusTooManyRequests {
 			retryParam.ExcludeChannelIDs = attempted
+			retryParam.SkipPriorityStep()
 			if retryParam.TokenGroup == "auto" {
 				groups := service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 				if index := slices.Index(groups, service.RequestPolicy(c).SelectedGroup); index >= 0 {

@@ -54,6 +54,7 @@ type RetryParam struct {
 	RequestPath       string
 	Retry             *int
 	resetNextTry      bool
+	priorityOffset    int
 	ExcludeChannelIDs []int
 }
 
@@ -81,6 +82,13 @@ func (p *RetryParam) IncreaseRetry() {
 
 func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
+}
+
+// SkipPriorityStep records that the current retry already excluded its failed
+// channel via ExcludeChannelIDs, so the next IncreaseRetry bounds total retries
+// without also shifting down an extra priority tier in the already-filtered list.
+func (p *RetryParam) SkipPriorityStep() {
+	p.priorityOffset++
 }
 
 // CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
@@ -123,7 +131,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	if len(param.ExcludeChannelIDs) > 0 {
 		filters = append(slices.Clip(filters), dto.ExcludeChannels(param.ExcludeChannelIDs))
 	}
-	priority := max(0, param.GetRetry()-param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset))
+	priority := max(0, param.GetRetry()-param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)-param.priorityOffset)
 	if param.TokenGroup != "auto" {
 		channel, _, err := selectHealthyChannel([]string{param.TokenGroup}, param.ModelName, priority, filters)
 		return channel, param.TokenGroup, err
@@ -149,6 +157,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	if offset > 0 {
 		// A later group starts at its highest priority without the previous affinity offset.
 		param.SetRetry(0)
+		param.priorityOffset = 0
 		param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
 		common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupRetryIndex, 0)
 	}
@@ -161,6 +170,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	if common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry) && param.GetRetry() >= common.RetryTimes {
 		common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, index+1)
 		param.SetRetry(0)
+		param.priorityOffset = 0
 		param.ResetRetryNextTry()
 		param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
 	}
@@ -193,7 +203,11 @@ func selectHealthyChannel(groups []string, modelName string, priority int, filte
 			fallback, fallbackIndex = candidate, i
 			healthyFilters = append(slices.Clip(filters), dto.ExcludeChannels(CoolingDownChannelIDs()))
 		}
-		healthy, err := model.GetRandomSatisfiedChannel(group, modelName, priority, healthyFilters)
+		// Pick the highest-priority healthy channel at or below the cooling
+		// candidate's tier without re-applying priority > 0 after removing
+		// cooling-down tiers (which would skip healthy intermediate tiers).
+		groupHealthyFilters := append(slices.Clip(healthyFilters), dto.MaxPriority(candidate.GetPriority()))
+		healthy, err := model.GetRandomSatisfiedChannel(group, modelName, 0, groupHealthyFilters)
 		if err != nil {
 			lookupErr = err
 			continue

@@ -37,6 +37,7 @@ type ChannelFilterKind string
 
 const (
 	FilterExcludeChannels    ChannelFilterKind = "exclude_channels"
+	FilterMaxPriority        ChannelFilterKind = "max_priority"
 	FilterRequestPath        ChannelFilterKind = "request_path"
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
@@ -46,6 +47,7 @@ const (
 type ChannelFilter struct {
 	Kind                   ChannelFilterKind
 	ExcludedIDs            map[int]struct{}
+	MaxPriority            *int64
 	RequestPath            string
 	TaskPluginKey          string
 	TaskPluginKeys         []string
@@ -61,6 +63,11 @@ func ExcludeChannels(ids []int) ChannelFilter {
 		excluded[id] = struct{}{}
 	}
 	return ChannelFilter{Kind: FilterExcludeChannels, ExcludedIDs: excluded}
+}
+
+func MaxPriority(limit int64) ChannelFilter {
+	v := limit
+	return ChannelFilter{Kind: FilterMaxPriority, MaxPriority: &v}
 }
 
 type ChannelConstraints struct {
