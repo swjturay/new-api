@@ -953,9 +953,16 @@ func UpdateCPRChannelStatus(observed *Channel, status int, reason string) (bool,
 	}
 	return updateChannelStatus(context.Background(), observed.Id, "", status, reason, func(stored *Channel) bool {
 		current := stored.GetCPRTelemetry()
-		return stored.sameCPRIdentity(observed) && current != nil && observed.CPRTelemetry != nil &&
-			current.Status == observed.CPRTelemetry.Status && current.AccountID == observed.CPRTelemetry.AccountID &&
-			current.SyncedAt == observed.CPRTelemetry.SyncedAt
+		if !stored.sameCPRIdentity(observed) || current == nil || observed.CPRTelemetry == nil ||
+			current.Status != observed.CPRTelemetry.Status || current.AccountID != observed.CPRTelemetry.AccountID ||
+			current.SyncedAt != observed.CPRTelemetry.SyncedAt {
+			return false
+		}
+		if status == common.ChannelStatusEnabled {
+			prevReason, _ := stored.GetOtherInfo()["status_reason"].(string)
+			return strings.HasPrefix(prevReason, "CPR ")
+		}
+		return true
 	})
 }
 
@@ -1051,7 +1058,7 @@ func updateChannelStatus(ctx context.Context, channelId int, usingKey string, st
 			if status == common.ChannelStatusEnabled {
 				expected = common.ChannelStatusAutoDisabled
 			}
-			if channel.Status != expected || !channel.GetAutoBan() || channel.ChannelInfo.IsMultiKey || !matchesObservation(channel) {
+			if channel.Status != expected || channel.ChannelInfo.IsMultiKey || !matchesObservation(channel) {
 				return nil, nil
 			}
 		}

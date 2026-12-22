@@ -491,11 +491,12 @@ func TestCPRStatusUsesLockedRowAndUpdatesRouting(t *testing.T) {
 		assert.False(t, changed)
 	}
 
+	// Manual disables must never be overridden by CPR linkage (regardless of auto_ban).
 	for _, tc := range []struct{ status, autoBan, target int }{
 		{common.ChannelStatusManuallyDisabled, 1, common.ChannelStatusEnabled},
 		{common.ChannelStatusManuallyDisabled, 1, common.ChannelStatusAutoDisabled},
-		{common.ChannelStatusEnabled, 0, common.ChannelStatusAutoDisabled},
-		{common.ChannelStatusAutoDisabled, 0, common.ChannelStatusEnabled},
+		{common.ChannelStatusManuallyDisabled, 0, common.ChannelStatusEnabled},
+		{common.ChannelStatusManuallyDisabled, 0, common.ChannelStatusAutoDisabled},
 	} {
 		require.NoError(t, db.Model(&ch).Updates(map[string]any{"status": tc.status, "auto_ban": tc.autoBan}).Error)
 		changed, err := model.UpdateCPRChannelStatus(&ch, tc.target, "stale")
@@ -505,6 +506,133 @@ func TestCPRStatusUsesLockedRowAndUpdatesRouting(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.status, stored.Status)
 	}
+
+	// CPR linkage is decoupled from request-level auto_ban: auto_ban=0 still
+	// auto-disables on unschedulable CPR status and auto-recovers on normal.
+	require.NoError(t, db.Model(&ch).Updates(map[string]any{"status": common.ChannelStatusEnabled, "auto_ban": 0}).Error)
+	changed, err = model.UpdateCPRChannelStatus(&ch, common.ChannelStatusAutoDisabled, "CPR account quota_paused")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	stored, err := model.GetChannelById(ch.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+
+	changed, err = model.UpdateCPRChannelStatus(&ch, common.ChannelStatusEnabled, "CPR account recovered")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	stored, err = model.GetChannelById(ch.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+
+	// Non-CPR auto-disables must not be re-enabled by CPR linkage.
+	nonCPRInfo := `{"cpr_telemetry":{"account_id":"acct","status":"normal","synced_at":123},"status_reason":"upstream 401 unauthorized"}`
+	require.NoError(t, db.Model(&ch).Updates(map[string]any{"status": common.ChannelStatusAutoDisabled, "auto_ban": 0, "other_info": nonCPRInfo}).Error)
+	changed, err = model.UpdateCPRChannelStatus(&ch, common.ChannelStatusEnabled, "CPR account recovered")
+	require.NoError(t, err)
+	assert.False(t, changed)
+	stored, err = model.GetChannelById(ch.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+}
+
+func TestCPRLinkageDecoupledFromAutoBanAndMultiAccountPool(t *testing.T) {
+	db := useNodeSync(t)
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.Log{})) })
+	common.MemoryCacheEnabled = true
+	baseURL := "https://cpr-pool.test"
+	zero := 0
+	singleCh := model.Channel{Key: "single-key-001", BaseURL: &baseURL, Name: "cpr-exp-test", Group: "default", Models: "gpt-6.3-astra", Status: common.ChannelStatusEnabled, AutoBan: &zero}
+	poolCh := model.Channel{Key: "pool-key-001", BaseURL: &baseURL, Name: "cpr-shared-test", Group: "default", Models: "gpt-6.3-astra", Status: common.ChannelStatusEnabled, AutoBan: &zero}
+	require.NoError(t, singleCh.Insert())
+	require.NoError(t, poolCh.Insert())
+	model.InitChannelCache()
+
+	previous := cpr
+	t.Cleanup(func() { cpr = previous })
+	s := &cprSync{base: baseURL, key: "admin-fixture", status: CPRStatus{Configured: true, AutoLinkage: true}}
+	cpr = s
+
+	singleStatus := "quota_paused"
+	poolStatuses := []string{"quota_paused", "normal"}
+	s.client = &http.Client{Transport: cprTransport(func(req *http.Request) (*http.Response, error) {
+		body := `{"code":200,"data":{"items":[]}}`
+		switch req.URL.Path {
+		case "/api/admin/client-keys":
+			body = `{"code":200,"data":{"items":[{"prefix":"single-key-","groups":[{"id":"g-single"}]},{"prefix":"pool-key-","groups":[{"id":"g-pool"}]}]}}`
+		case "/api/admin/accounts":
+			body = fmt.Sprintf(
+				`{"code":200,"data":{"items":[{"id":"a-single","enabled":true,"status":%q,"groups":[{"id":"g-single"}]},{"id":"a-pool-1","enabled":true,"status":%q,"groups":[{"id":"g-pool"}]},{"id":"a-pool-2","enabled":true,"status":%q,"groups":[{"id":"g-pool"}]}]}}`,
+				singleStatus, poolStatuses[0], poolStatuses[1],
+			)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+
+	// 1. Single-account auto_ban=0: quota_paused disables; Pool with 1/2 normal stays enabled.
+	summary, err := SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.AutoDisabled)
+	sSingle, err := model.GetChannelById(singleCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, sSingle.Status)
+	sPool, err := model.GetChannelById(poolCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, sPool.Status)
+
+	// 2. Pool with 0/2 schedulable (quota_paused + off_duty) auto-disables even with auto_ban=0.
+	poolStatuses = []string{"quota_paused", "off_duty"}
+	summary, err = SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.AutoDisabled)
+	sPool, err = model.GetChannelById(poolCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, sPool.Status)
+
+	// 3. When 1/2 pool account recovers to normal (and single recovers), both auto-re-enable.
+	singleStatus = "normal"
+	poolStatuses = []string{"quota_paused", "normal"}
+	summary, err = SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.AutoEnabled)
+	sSingle, err = model.GetChannelById(singleCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, sSingle.Status)
+	sPool, err = model.GetChannelById(poolCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, sPool.Status)
+
+	// 4. Manual disable on pool channel must never be overridden by CPR recovery.
+	require.NoError(t, db.Model(&poolCh).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	summary, err = SyncCPRTelemetry(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 0, summary.AutoEnabled)
+	sPool, err = model.GetChannelById(poolCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, sPool.Status)
+
+	// 5. ProcessChannelError with AutoBan=false: non-CPR 429 must NOT disable, while CPR no eligible account triggers instant sync.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	toolRateLimitErr := RelayHTTPError(c, &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponses}, &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_error","message":"You've exceeded the rate limit for the 'web_search_image' tool."}}`)),
+	})
+	ProcessChannelError(c, types.ChannelError{ChannelId: singleCh.Id, ChannelName: singleCh.Name, AutoBan: false}, toolRateLimitErr, nil)
+	sSingle, err = model.GetChannelById(singleCh.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusEnabled, sSingle.Status)
+
+	singleStatus = "quota_paused"
+	noEligibleErr := RelayHTTPError(c, &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponses}, &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"service_unavailable_error","message":"The gateway found no eligible account for this request."}}`)),
+	})
+	ProcessChannelError(c, types.ChannelError{ChannelId: singleCh.Id, ChannelName: singleCh.Name, AutoBan: false}, noEligibleErr, nil)
+	require.Eventually(t, func() bool {
+		st, err := model.GetChannelById(singleCh.Id, false)
+		return err == nil && st.Status == common.ChannelStatusAutoDisabled
+	}, 2*time.Second, 20*time.Millisecond)
 }
 
 func TestZhipuRelayQuotaRefresh(t *testing.T) {

@@ -117,15 +117,15 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		if IsAccountCapacityUnavailable(err) {
 			SetChannelCooldown(channelError.ChannelId, CapacityCooldownDuration(err))
 		}
+		upstream, _ := err.RelayError.(types.OpenAIError)
+		code := string(err.GetErrorCode())
+		message := upstream.Message
+		if message == "" {
+			message = err.Error()
+		}
+		checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
 		if channelError.AutoBan {
-			upstream, _ := err.RelayError.(types.OpenAIError)
 			disable := ShouldDisableChannel(err)
-			code := string(err.GetErrorCode())
-			message := upstream.Message
-			if message == "" {
-				message = err.Error()
-			}
-			checkCPR := !channelError.IsMultiKey && cpr.status.AutoLinkage && RelayErrorSource(err) == "upstream" && isCPRQuotaSignal(code, upstream.Type, message)
 			checkZhipu := channelError.ChannelType == constant.ChannelTypeZhipu_v4 && RelayErrorSource(err) == "upstream"
 			frequency, quota, zhipuExpired := false, false, false
 			if checkZhipu {
@@ -157,6 +157,10 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 					}
 				})
 			}
+		} else if checkCPR {
+			gopool.Go(func() {
+				refreshCPRAfterQuotaError(channelError.ChannelId, code, upstream.Type, message)
+			})
 		}
 	}
 
