@@ -132,14 +132,16 @@ export function useOAuthLogin(
     setIsLoading(true)
     try {
       await resetSession()
-      const state = await createOAuthFlow('oidc', 'login')
-      rememberOAuthLoginRedirect(state, redirectTo)
+      const authorization = await createOAuthAuthorization('oidc', 'login')
+      rememberOAuthLoginRedirect(authorization.state, redirectTo)
 
-      const url = buildOIDCOAuthUrl(
-        status.oidc_authorization_endpoint,
-        status.oidc_client_id,
-        state
-      )
+      const url =
+        authorization.authorizationUrl ??
+        buildOIDCOAuthUrl(
+          status.oidc_authorization_endpoint,
+          status.oidc_client_id,
+          authorization.state
+        )
       window.open(url, '_self')
     } catch (error) {
       handleServerError(
@@ -201,20 +203,27 @@ export function useOAuthLogin(
     setIsLoading(true)
     try {
       await resetSession()
-      const state = await createOAuthFlow(provider.slug, 'login')
-      rememberOAuthLoginRedirect(state, redirectTo)
+      const authorization = await createOAuthAuthorization(
+        provider.slug,
+        'login'
+      )
+      rememberOAuthLoginRedirect(authorization.state, redirectTo)
 
-      const redirectUri = `${window.location.origin}/oauth/${provider.slug}`
-      const url = new URL(provider.authorization_endpoint)
-      url.searchParams.set('client_id', provider.client_id)
-      url.searchParams.set('redirect_uri', redirectUri)
-      url.searchParams.set('response_type', 'code')
-      url.searchParams.set('state', state)
-      if (provider.scopes) {
-        url.searchParams.set('scope', provider.scopes)
+      let targetUrl = authorization.authorizationUrl
+      if (!targetUrl) {
+        const redirectUri = `${window.location.origin}/oauth/${provider.slug}`
+        const url = new URL(provider.authorization_endpoint)
+        url.searchParams.set('client_id', provider.client_id)
+        url.searchParams.set('redirect_uri', redirectUri)
+        url.searchParams.set('response_type', 'code')
+        url.searchParams.set('state', authorization.state)
+        if (provider.scopes) {
+          url.searchParams.set('scope', provider.scopes)
+        }
+        targetUrl = url.toString()
       }
 
-      window.open(url.toString(), '_self')
+      window.open(targetUrl, '_self')
     } catch (error) {
       handleServerError(
         AuthOperationError.from(

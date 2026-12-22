@@ -91,11 +91,14 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 		return nil, NewOAuthError(common.NewMessage(msgInvalidCode))
 	}
 
-	redirectUri := fmt.Sprintf("%s/oauth/%s", system_setting.ServerAddress, p.config.Slug)
+	redirectUri := fmt.Sprintf("%s/oauth/%s", strings.TrimRight(system_setting.ServerAddress, "/"), p.config.Slug)
 	values := url.Values{}
 	values.Set("grant_type", "authorization_code")
 	values.Set("code", code)
 	values.Set("redirect_uri", redirectUri)
+	if verifier := PKCEVerifierFromContext(c); verifier != "" {
+		values.Set("code_verifier", verifier)
+	}
 
 	// Determine auth style
 	authStyle := p.config.AuthStyle
@@ -150,14 +153,14 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 
 	// Try to parse as JSON first
 	var tokenResponse struct {
-		AccessToken  string `json:"access_token"`
-		TokenType    string `json:"token_type"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int    `json:"expires_in"`
-		Scope        string `json:"scope"`
-		IDToken      string `json:"id_token"`
-		Error        string `json:"error"`
-		ErrorDesc    string `json:"error_description"`
+		AccessToken  string      `json:"access_token"`
+		TokenType    string      `json:"token_type"`
+		RefreshToken string      `json:"refresh_token"`
+		ExpiresIn    FlexibleInt `json:"expires_in"`
+		Scope        string      `json:"scope"`
+		IDToken      string      `json:"id_token"`
+		Error        string      `json:"error"`
+		ErrorDesc    string      `json:"error_description"`
 	}
 
 	if err := common.Unmarshal(body, &tokenResponse); err != nil {
@@ -189,7 +192,7 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 		AccessToken:  tokenResponse.AccessToken,
 		TokenType:    tokenResponse.TokenType,
 		RefreshToken: tokenResponse.RefreshToken,
-		ExpiresIn:    tokenResponse.ExpiresIn,
+		ExpiresIn:    int(tokenResponse.ExpiresIn),
 		Scope:        tokenResponse.Scope,
 		IDToken:      tokenResponse.IDToken,
 	}, nil
@@ -233,21 +236,29 @@ func (p *GenericOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToke
 
 	bodyStr := string(body)
 
-	// Extract fields using gjson (supports JSONPath-like syntax)
-	userId := gjson.Get(bodyStr, p.config.UserIdField).String()
-	username := gjson.Get(bodyStr, p.config.UsernameField).String()
-	displayName := gjson.Get(bodyStr, p.config.DisplayNameField).String()
-	email := gjson.Get(bodyStr, p.config.EmailField).String()
-
-	// If user ID field returns a number, convert it
-	if userId == "" {
-		// Try to get as number
-		userIdNum := gjson.Get(bodyStr, p.config.UserIdField)
-		if userIdNum.Exists() {
-			userId = userIdNum.Raw
-			// Remove quotes if present
-			userId = strings.Trim(userId, "\"")
+	// Extract only configured fields using gjson (supports JSONPath-like syntax).
+	// Unconfigured fields remain empty and are never retained.
+	userId := ""
+	if field := strings.TrimSpace(p.config.UserIdField); field != "" {
+		userId = gjson.Get(bodyStr, field).String()
+		if userId == "" {
+			userIdNum := gjson.Get(bodyStr, field)
+			if userIdNum.Exists() {
+				userId = strings.Trim(userIdNum.Raw, "\"")
+			}
 		}
+	}
+	username := ""
+	if field := strings.TrimSpace(p.config.UsernameField); field != "" {
+		username = gjson.Get(bodyStr, field).String()
+	}
+	displayName := ""
+	if field := strings.TrimSpace(p.config.DisplayNameField); field != "" {
+		displayName = gjson.Get(bodyStr, field).String()
+	}
+	email := ""
+	if field := strings.TrimSpace(p.config.EmailField); field != "" {
+		email = gjson.Get(bodyStr, field).String()
 	}
 
 	if userId == "" {
@@ -255,8 +266,8 @@ func (p *GenericOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToke
 		return nil, NewOAuthError(common.NewMessage(msgUserInfoEmpty, map[string]any{"provider": p.config.Name}))
 	}
 
-	logger.LogDebug(ctx, "[OAuth-Generic-%s] GetUserInfo success: id=%s, username=%s, name=%s, email=%s",
-		p.config.Slug, userId, username, displayName, email)
+	// Privacy: log only provider slug and opaque subject identifier, never PII.
+	logger.LogDebug(ctx, "[OAuth-Generic-%s] GetUserInfo success: sub=%s", p.config.Slug, userId)
 
 	policyRaw := strings.TrimSpace(p.config.AccessPolicy)
 	if policyRaw != "" {
@@ -268,8 +279,8 @@ func (p *GenericOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToke
 		allowed, failure := evaluateAccessPolicy(bodyStr, policy)
 		if !allowed {
 			message := renderAccessDeniedMessage(p.config.AccessDeniedMessage, p.config.Name, bodyStr, failure)
-			logger.LogWarn(ctx, common.LogText("[OAuth-Generic-%s] access denied by policy: field=%s op=%s expected=%v current=%v",
-				p.config.Slug, failure.Field, failure.Op, failure.Expected, failure.Current))
+			logger.LogWarn(ctx, common.LogText("[OAuth-Generic-%s] access denied by policy: field=%s op=%s",
+				p.config.Slug, failure.Field, failure.Op))
 			return nil, &AccessDeniedError{Message: message}
 		}
 	}

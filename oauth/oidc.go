@@ -24,12 +24,12 @@ func init() {
 type OIDCProvider struct{}
 
 type oidcOAuthResponse struct {
-	AccessToken  string `json:"access_token"`
-	IDToken      string `json:"id_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int    `json:"expires_in"`
-	Scope        string `json:"scope"`
+	AccessToken  string      `json:"access_token"`
+	IDToken      string      `json:"id_token"`
+	RefreshToken string      `json:"refresh_token"`
+	TokenType    string      `json:"token_type"`
+	ExpiresIn    FlexibleInt `json:"expires_in"`
+	Scope        string      `json:"scope"`
 }
 
 type oidcUser struct {
@@ -54,13 +54,16 @@ func (p *OIDCProvider) ExchangeToken(ctx context.Context, code string, c *gin.Co
 	}
 
 	settings := system_setting.GetOIDCSettings()
-	redirectUri := fmt.Sprintf("%s/oauth/oidc", system_setting.ServerAddress)
+	redirectUri := fmt.Sprintf("%s/oauth/oidc", strings.TrimRight(system_setting.ServerAddress, "/"))
 	values := url.Values{}
 	values.Set("client_id", settings.ClientId)
 	values.Set("client_secret", settings.ClientSecret)
 	values.Set("code", code)
 	values.Set("grant_type", "authorization_code")
 	values.Set("redirect_uri", redirectUri)
+	if verifier := PKCEVerifierFromContext(c); verifier != "" {
+		values.Set("code_verifier", verifier)
+	}
 
 	logger.LogDebug(ctx, "[OAuth-OIDC] ExchangeToken: token_endpoint=%s, redirect_uri=%s", settings.TokenEndpoint, redirectUri)
 
@@ -72,7 +75,7 @@ func (p *OIDCProvider) ExchangeToken(ctx context.Context, code string, c *gin.Co
 	req.Header.Set("Accept", "application/json")
 
 	client := http.Client{
-		Timeout: 5 * time.Second,
+		Timeout: 15 * time.Second,
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -101,7 +104,7 @@ func (p *OIDCProvider) ExchangeToken(ctx context.Context, code string, c *gin.Co
 		AccessToken:  oidcResponse.AccessToken,
 		TokenType:    oidcResponse.TokenType,
 		RefreshToken: oidcResponse.RefreshToken,
-		ExpiresIn:    oidcResponse.ExpiresIn,
+		ExpiresIn:    int(oidcResponse.ExpiresIn),
 		Scope:        oidcResponse.Scope,
 		IDToken:      oidcResponse.IDToken,
 	}, nil
@@ -119,7 +122,7 @@ func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAu
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 
 	client := http.Client{
-		Timeout: 5 * time.Second,
+		Timeout: 15 * time.Second,
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -143,11 +146,11 @@ func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAu
 	}
 
 	if oidcUser.OpenID == "" || oidcUser.Email == "" {
-		logger.LogError(ctx, common.LogText("[OAuth-OIDC] GetUserInfo failed: empty fields (sub=%s, email=%s)", oidcUser.OpenID, oidcUser.Email))
+		logger.LogError(ctx, common.LogText("[OAuth-OIDC] GetUserInfo failed: required fields missing"))
 		return nil, NewOAuthError(common.NewMessage(msgUserInfoEmpty, map[string]any{"provider": "OIDC"}))
 	}
 
-	logger.LogDebug(ctx, "[OAuth-OIDC] GetUserInfo success: sub=%s, username=%s, name=%s, email=%s", oidcUser.OpenID, oidcUser.PreferredUsername, oidcUser.Name, oidcUser.Email)
+	logger.LogDebug(ctx, "[OAuth-OIDC] GetUserInfo success: sub=%s", oidcUser.OpenID)
 
 	return &OAuthUser{
 		ProviderUserID: oidcUser.OpenID,

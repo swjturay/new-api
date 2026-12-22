@@ -279,6 +279,23 @@ func allocateUsernameFromEmail(email string) (string, error) {
 	return "", errors.New("failed to allocate unique username")
 }
 
+func grantDefaultRegistrationSubscriptionsTx(tx *gorm.DB, userID int) error {
+	ids := setting.GetDefaultRegisterSubscriptionPlanIDs()
+	if len(ids) == 0 || !operation_setting.IsPaymentComplianceConfirmed() {
+		return nil
+	}
+	plans, err := model.RegistrationPlans(tx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range plans {
+		if _, err := model.CreateUserSubscriptionFromPlanTx(tx, userID, &plans[i], "register"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func Register(c *gin.Context) {
 	if !common.RegisterEnabled {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
@@ -379,20 +396,7 @@ func Register(c *gin.Context) {
 			if err := cleanUser.InsertWithTx(tx, inviterId); err != nil {
 				return err
 			}
-			ids := setting.GetDefaultRegisterSubscriptionPlanIDs()
-			if len(ids) == 0 || !operation_setting.IsPaymentComplianceConfirmed() {
-				return nil
-			}
-			plans, err := model.RegistrationPlans(tx, ids)
-			if err != nil {
-				return err
-			}
-			for i := range plans {
-				if _, err := model.CreateUserSubscriptionFromPlanTx(tx, cleanUser.Id, &plans[i], "register"); err != nil {
-					return err
-				}
-			}
-			return nil
+			return grantDefaultRegistrationSubscriptionsTx(tx, cleanUser.Id)
 		})
 		if err == nil {
 			break

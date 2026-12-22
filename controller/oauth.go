@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -15,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -33,8 +35,75 @@ type oauthFlowPayload struct {
 	AffiliateCode   string                         `json:"affiliate_code,omitempty"`
 	Verification    *service.OAuthVerificationFlow `json:"verification,omitempty"`
 	Telegram        *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
+	PKCE            *oauth.OAuthPKCEFlow           `json:"pkce,omitempty"`
 	SessionIdentity *service.AuthIdentity          `json:"session_identity,omitempty"`
 	Authorization   *model.AuthFlowAuthorization   `json:"authorization,omitempty"`
+}
+
+func isOIDCGenericProvider(provider oauth.Provider) bool {
+	generic, ok := provider.(*oauth.GenericOAuthProvider)
+	return ok && generic.GetConfig() != nil && oauth.ScopesIncludeOpenID(generic.GetConfig().Scopes)
+}
+
+func resolveOAuthServerBase(c *gin.Context) string {
+	if base := strings.TrimRight(strings.TrimSpace(system_setting.ServerAddress), "/"); base != "" {
+		return base
+	}
+	if c == nil || c.Request == nil || c.Request.Host == "" {
+		return ""
+	}
+	scheme := "https"
+	if proto := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); proto != "" {
+		scheme = proto
+	} else if c.Request.TLS == nil {
+		scheme = "http"
+	}
+	return scheme + "://" + c.Request.Host
+}
+
+func buildOIDCAuthorizationURLForProvider(c *gin.Context, providerName string, provider oauth.Provider, pkceFlow *oauth.OAuthPKCEFlow, state string) string {
+	if pkceFlow == nil {
+		return ""
+	}
+	base := resolveOAuthServerBase(c)
+	if base == "" {
+		return ""
+	}
+	if providerName == "oidc" {
+		settings := system_setting.GetOIDCSettings()
+		if settings.AuthorizationEndpoint == "" || settings.ClientId == "" {
+			return ""
+		}
+		authURL, err := pkceFlow.BuildAuthorizationURL(
+			settings.AuthorizationEndpoint,
+			settings.ClientId,
+			base+"/oauth/oidc",
+			"openid profile email",
+			state,
+		)
+		if err != nil {
+			return ""
+		}
+		return authURL
+	}
+	if generic, ok := provider.(*oauth.GenericOAuthProvider); ok && generic.GetConfig() != nil {
+		cfg := generic.GetConfig()
+		if cfg.AuthorizationEndpoint == "" || cfg.ClientId == "" {
+			return ""
+		}
+		authURL, err := pkceFlow.BuildAuthorizationURL(
+			cfg.AuthorizationEndpoint,
+			cfg.ClientId,
+			base+"/oauth/"+cfg.Slug,
+			cfg.Scopes,
+			state,
+		)
+		if err != nil {
+			return ""
+		}
+		return authURL
+	}
+	return ""
 }
 
 // providerParams returns the params of messages that name the OAuth provider.
@@ -52,7 +121,8 @@ func GenerateOAuthCode(c *gin.Context) {
 	request.Provider = strings.TrimSpace(request.Provider)
 	request.Intent = strings.TrimSpace(request.Intent)
 	request.Aff = strings.TrimSpace(request.Aff)
-	if oauth.GetProvider(request.Provider) == nil ||
+	selectedProvider := oauth.GetProvider(request.Provider)
+	if selectedProvider == nil ||
 		(request.Intent != model.AuthFlowIntentLogin && request.Intent != model.AuthFlowIntentBind && request.Intent != model.AuthFlowIntentVerify) ||
 		len(request.Aff) > 32 ||
 		(request.Intent != model.AuthFlowIntentLogin && request.Aff != "") ||
@@ -71,6 +141,13 @@ func GenerateOAuthCode(c *gin.Context) {
 			return
 		}
 		flowPayload.Telegram = telegramFlow
+	} else if request.Provider == "oidc" || isOIDCGenericProvider(selectedProvider) {
+		pkceFlow, err := oauth.NewOAuthPKCEFlow()
+		if err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
+		flowPayload.PKCE = pkceFlow
 	}
 	if request.Intent == model.AuthFlowIntentBind || request.Intent == model.AuthFlowIntentVerify {
 		identity, ok := middleware.GetSessionAuthIdentity(c)
@@ -134,6 +211,10 @@ func GenerateOAuthCode(c *gin.Context) {
 	data := gin.H{"flow_token": state, "expires_at": expiresAt.Unix()}
 	if flowPayload.Telegram != nil {
 		data["authorization_url"] = flowPayload.Telegram.AuthorizationURL(state)
+	} else if flowPayload.PKCE != nil {
+		if authURL := buildOIDCAuthorizationURLForProvider(c, request.Provider, selectedProvider, flowPayload.PKCE, state); authURL != "" {
+			data["authorization_url"] = authURL
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -230,6 +311,14 @@ func HandleOAuth(c *gin.Context) {
 	if !provider.IsEnabled() {
 		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams(provider.GetName()))
 		return
+	}
+
+	// Inject server-side PKCE code_verifier if this flow used PKCE.
+	if pendingFlow.Payload != "" {
+		var pendingPayload oauthFlowPayload
+		if err := common.UnmarshalJsonStr(pendingFlow.Payload, &pendingPayload); err == nil && pendingPayload.PKCE != nil && pendingPayload.PKCE.CodeVerifier != "" {
+			c.Set(oauth.OAuthPKCEVerifierContextKey, pendingPayload.PKCE.CodeVerifier)
+		}
 	}
 
 	// 4. Handle error from provider
@@ -406,6 +495,16 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		return user, nil, err
 	}
 
+	oidcGeneric := isOIDCGenericProvider(provider)
+	normalizedEmail := model.NormalizeEmail(oauthUser.Email)
+	if oidcGeneric && common.EmailDomainRestrictionEnabled {
+		validatedEmail, err := service.ValidateAccountEmail(normalizedEmail)
+		if err != nil {
+			return nil, nil, err
+		}
+		normalizedEmail = validatedEmail
+	}
+
 	// Check if user already exists with new ID
 	if provider.IsUserIDTaken(oauthUser.ProviderUserID) {
 		err := provider.FillUserByProviderID(user, oauthUser.ProviderUserID)
@@ -416,7 +515,50 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		if user.Id == 0 {
 			return nil, nil, &OAuthUserDeletedError{}
 		}
+		// Auto-bind verified OIDC email if the account currently has no email.
+		if oidcGeneric && strings.TrimSpace(user.Email) == "" && normalizedEmail != "" {
+			if bindErr := model.BindEmailToUser(user, normalizedEmail); bindErr != nil && !errors.Is(bindErr, model.ErrEmailAlreadyTaken) {
+				common.SysLog(common.LogText("[OAuth] auto-bind email failed for user %d: %v", user.Id, bindErr))
+			}
+		}
 		return user, nil, nil
+	}
+
+	// For OIDC custom providers, match existing users by verified corporate email and bind sub automatically.
+	if genericProvider, ok := provider.(*oauth.GenericOAuthProvider); ok && oidcGeneric && normalizedEmail != "" {
+		existingUser, lookupErr := model.GetUniqueUserByEmail(normalizedEmail)
+		if lookupErr == nil && existingUser != nil {
+			if existingUser.Status != common.UserStatusEnabled {
+				return existingUser, nil, nil
+			}
+			existingBinding, bindLookupErr := model.GetUserOAuthBinding(existingUser.Id, genericProvider.GetProviderId())
+			if bindLookupErr == nil && existingBinding != nil {
+				if existingBinding.ProviderUserId == oauthUser.ProviderUserID {
+					return existingUser, nil, nil
+				}
+				return nil, nil, &OAuthEmailAlreadyTakenError{}
+			}
+			if !errors.Is(bindLookupErr, gorm.ErrRecordNotFound) {
+				return nil, nil, bindLookupErr
+			}
+			err := model.DB.Transaction(func(tx *gorm.DB) error {
+				binding := &model.UserOAuthBinding{
+					UserId:         existingUser.Id,
+					ProviderId:     genericProvider.GetProviderId(),
+					ProviderUserId: oauthUser.ProviderUserID,
+				}
+				return model.CreateUserOAuthBindingWithTx(tx, binding)
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			return existingUser, nil, nil
+		} else if lookupErr != nil && !errors.Is(lookupErr, model.ErrEmailNotFound) {
+			if errors.Is(lookupErr, model.ErrEmailAmbiguous) {
+				return nil, nil, &OAuthEmailAlreadyTakenError{}
+			}
+			return nil, nil, lookupErr
+		}
 	}
 
 	// Legacy GitHub bindings stored the login name, which only points at a
@@ -484,23 +626,27 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	user.Username = provider.GetProviderPrefix() + strconv.Itoa(model.GetMaxUserId()+1)
 
 	if oauthUser.Username != "" {
-		if exists, err := model.CheckUserExistOrDeleted(oauthUser.Username, ""); err == nil && !exists {
-			// 防止索引退化
-			if len(oauthUser.Username) <= model.UserNameMaxLength {
-				user.Username = oauthUser.Username
+		candidate := strings.TrimSpace(oauthUser.Username)
+		if candidate != "" && utf8.RuneCountInString(candidate) <= model.UserNameMaxLength {
+			if exists, err := model.CheckUserExistOrDeleted(candidate, ""); err == nil && !exists {
+				user.Username = candidate
 			}
+		}
+	} else if normalizedEmail != "" {
+		if allocated, allocErr := allocateUsernameFromEmail(normalizedEmail); allocErr == nil && allocated != "" {
+			user.Username = allocated
 		}
 	}
 
-	if oauthUser.DisplayName != "" {
-		user.DisplayName = oauthUser.DisplayName
-	} else if oauthUser.Username != "" {
-		user.DisplayName = oauthUser.Username
+	if displayName := strings.TrimSpace(oauthUser.DisplayName); displayName != "" {
+		user.DisplayName = truncateRunes(displayName, model.UserNameMaxLength)
+	} else if user.Username != "" {
+		user.DisplayName = user.Username
 	} else {
 		user.DisplayName = provider.GetName() + " User"
 	}
-	if oauthUser.Email != "" {
-		user.Email = model.NormalizeEmail(oauthUser.Email)
+	if normalizedEmail != "" {
+		user.Email = normalizedEmail
 		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
 			if errors.Is(err, model.ErrEmailAlreadyTaken) {
 				return nil, nil, &OAuthEmailAlreadyTakenError{}
@@ -537,7 +683,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 				return err
 			}
 
-			return nil
+			return grantDefaultRegistrationSubscriptionsTx(tx, user.Id)
 		})
 		if err != nil {
 			return nil, nil, err
@@ -566,7 +712,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 				return err
 			}
 
-			return nil
+			return grantDefaultRegistrationSubscriptionsTx(tx, user.Id)
 		})
 		if err != nil {
 			return nil, nil, err
