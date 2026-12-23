@@ -566,6 +566,82 @@ func TestCodexManifestRoutes(t *testing.T) {
 
 }
 
+func TestCodexManifestSkipsLowerPriorityFallbackWhenCovered(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+	old := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = old })
+
+	primaryHost := common.GetUUID() + ".primary.invalid"
+	fallbackHost := common.GetUUID() + ".fallback.invalid"
+	extraHost := common.GetUUID() + ".extra.invalid"
+	primaryURL := "https://" + primaryHost
+	fallbackURL := "https://" + fallbackHost
+	extraURL := "https://" + extraHost
+
+	var primaryCalls, fallbackCalls, extraCalls atomic.Int32
+	client, err := service.GetHttpClientWithProxySettings("", (&model.Channel{}).GetSetting())
+	require.NoError(t, err)
+	oldTransport := client.Transport
+	t.Cleanup(func() { client.Transport = oldTransport })
+	client.Transport = manifestTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Host {
+		case primaryHost:
+			primaryCalls.Add(1)
+			fmt.Fprint(w, `{"models":[{"slug":"gpt-6.3-astra","display_name":"Primary Astra","priority":1}]}`)
+		case fallbackHost:
+			fallbackCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case extraHost:
+			extraCalls.Add(1)
+			fmt.Fprint(w, `{"models":[{"slug":"gpt-extra","display_name":"Extra Model","priority":2}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	user := model.User{Username: "manifest-prio-test", Status: common.UserStatusEnabled, Group: "default"}
+	require.NoError(t, model.DB.Create(&user).Error)
+	key := strings.Repeat("b", 64)
+	token := model.Token{UserId: user.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	require.NoError(t, model.DB.Create(&token).Error)
+
+	// Create lower-priority fallback with a LOWER channel ID to ensure priority ordering beats ID ordering.
+	fallbackPrio := int64(1)
+	primaryPrio := int64(20)
+	extraPrio := int64(5)
+	fallbackCh := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &fallbackURL, Priority: &fallbackPrio, Key: "fb-key", Status: common.ChannelStatusEnabled}
+	primaryCh := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &primaryURL, Priority: &primaryPrio, Key: "pri-key", Status: common.ChannelStatusEnabled}
+	extraCh := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &extraURL, Priority: &extraPrio, Key: "ex-key", Status: common.ChannelStatusEnabled}
+	require.NoError(t, model.DB.Create(&fallbackCh).Error)
+	require.NoError(t, model.DB.Create(&primaryCh).Error)
+	require.NoError(t, model.DB.Create(&extraCh).Error)
+
+	// Primary & fallback both advertise gpt-6.3-astra + gpt-image-2 (which has no Codex manifest entry).
+	for _, slug := range []string{"gpt-6.3-astra", "gpt-image-2"} {
+		require.NoError(t, model.DB.Create(&model.Ability{Model: slug, ChannelId: primaryCh.Id, Group: "default", Enabled: true}).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{Model: slug, ChannelId: fallbackCh.Id, Group: "default", Enabled: true}).Error)
+	}
+	// Extra channel serves a distinct model not covered by primary.
+	require.NoError(t, model.DB.Create(&model.Ability{Model: "gpt-extra", ChannelId: extraCh.Id, Group: "default", Enabled: true}).Error)
+
+	engine := gin.New()
+	SetRelayRouter(engine)
+	req := httptest.NewRequest("GET", "/v1/models?client_version=0.180.0", nil)
+	req.Header.Set("Authorization", "Bearer sk-"+key)
+	res := httptest.NewRecorder()
+	engine.ServeHTTP(res, req)
+	require.Equal(t, http.StatusOK, res.Code)
+
+	assert.EqualValues(t, 1, primaryCalls.Load(), "primary channel should be probed first")
+	assert.EqualValues(t, 0, fallbackCalls.Load(), "lower-priority fallback covering the same models should be skipped")
+	assert.EqualValues(t, 1, extraCalls.Load(), "channel serving uncovered models should still be probed")
+	assert.Contains(t, res.Body.String(), `"display_name":"Primary Astra"`)
+	assert.Contains(t, res.Body.String(), `"display_name":"Extra Model"`)
+	assert.Contains(t, res.Body.String(), `"slug":"gpt-image-2"`)
+}
+
 func TestClampCodexManifestReasoningLevels(t *testing.T) {
 	var entry map[string]any
 	require.NoError(t, common.UnmarshalJsonStr(`{"default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"low","description":"Quick"},{"effort":"high"}]}`, &entry))

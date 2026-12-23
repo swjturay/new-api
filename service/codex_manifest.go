@@ -24,9 +24,14 @@ import (
 
 type manifestModels map[string]common.RawMessage
 
-var manifestCache = hot.NewHotCache[string, manifestModels](hot.LRU, 64).WithTTL(time.Minute).Build()
+var manifestCache = hot.NewHotCache[string, manifestModels](hot.LRU, 512).WithTTL(5 * time.Minute).Build()
 
 type AdvancedCustomModelListRequest func(*model.Channel, string, string) (string, http.Header, error)
+
+const (
+	codexManifestTotalTimeout   = 3 * time.Second
+	codexManifestRequestTimeout = 1500 * time.Millisecond
+)
 
 var manifestSlots = make(chan struct{}, 8)
 var manifestFetches singleflight.Group
@@ -34,7 +39,7 @@ var manifestFetches singleflight.Group
 // CodexManifest only accepts names already authorized by ListModels. Raw entries
 // retain unknown fields and numeric precision across gateway serialization.
 func CodexManifest(ctx context.Context, groups, visible []string, version string, customRequest AdvancedCustomModelListRequest) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, codexManifestTotalTimeout)
 	defer cancel()
 	if version == "" {
 		version = "0.150.0"
@@ -128,7 +133,7 @@ func visibleCodexMetadata(ctx context.Context, groups, visible []string, version
 		channelIDs[ability.ChannelId] = true
 	}
 	var channels []model.Channel
-	if err := db.Where("id IN ? AND status = ?", slices.Collect(maps.Keys(channelIDs)), common.ChannelStatusEnabled).Order("id").Find(&channels).Error; err != nil {
+	if err := db.Where("id IN ? AND status = ?", slices.Collect(maps.Keys(channelIDs)), common.ChannelStatusEnabled).Order("priority DESC, id ASC").Find(&channels).Error; err != nil {
 		return entries, caps
 	}
 	channelCaps := make(map[int]string, len(channels))
@@ -152,12 +157,23 @@ func visibleCodexMetadata(ctx context.Context, groups, visible []string, version
 			}
 		}
 	}
+	covered := make(map[string]bool)
 	for i := range channels {
 		ch := &channels[i]
 		if len(eligible[ch.Id]) == 0 {
 			continue
 		}
 		if ch.Type != constant.ChannelTypeAdvancedCustom && ch.Type != constant.ChannelTypeOpenAI && ch.Type != constant.ChannelTypeCodex {
+			continue
+		}
+		needsProbe := false
+		for slug := range eligible[ch.Id] {
+			if entries[slug] == nil && !covered[slug] {
+				needsProbe = true
+				break
+			}
+		}
+		if !needsProbe {
 			continue
 		}
 		endpoints, headers := codexManifestEndpoints(ch, version, customRequest)
@@ -170,6 +186,7 @@ func visibleCodexMetadata(ctx context.Context, groups, visible []string, version
 				continue
 			}
 			for slug := range eligible[ch.Id] {
+				covered[slug] = true
 				if entries[slug] == nil && found[slug] != nil {
 					entries[slug] = found[slug]
 				}
@@ -253,7 +270,9 @@ func channelManifest(ctx context.Context, ch *model.Channel, endpoint, version s
 			}
 			return cached, nil
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		reqCtx, reqCancel := context.WithTimeout(ctx, codexManifestRequestTimeout)
+		defer reqCancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
 		}
