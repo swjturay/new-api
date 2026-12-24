@@ -112,6 +112,7 @@ func TestValidateResponsesPreflight(t *testing.T) {
 		`{"model":"gpt-6.2-sol","reasoning":{"effort":"max"},"input":[{"type":"reasoning","id":"rs_empty","content":[]}]}`,
 		`{"model":"gpt-6.3-astra","reasoning":{"effort":"ultra"},"input":"hi"}`,
 		`{"model":"gpt-6.3-astra","reasoning":{"effort":"persistent"},"input":"hi"}`,
+		`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"},"input":"hi"}`,
 	}
 	for _, body := range validBodies {
 		assert.Nil(t, ValidateResponsesPreflight(newInfo(relayconstant.RelayModeResponses), []byte(body)), "expected valid body: %s", body)

@@ -94,6 +94,10 @@ func ValidateCodexClientAccess(c *gin.Context, info *relaycommon.RelayInfo) *typ
 	)
 }
 
+// validResponsesReasoningEfforts lists reasoning.effort values accepted on
+// /v1/responses turns. Codex CLI maps local "persistent" mode to wire value
+// "disabled" on /v1/responses because persistent reasoning uses a deadline
+// instead of a fixed effort tier.
 var validResponsesReasoningEfforts = map[string]struct{}{
 	"none":       {},
 	"minimal":    {},
@@ -104,6 +108,7 @@ var validResponsesReasoningEfforts = map[string]struct{}{
 	"max":        {},
 	"ultra":      {},
 	"persistent": {},
+	"disabled":   {},
 }
 
 // invalidResponsesInputItemTypes lists known malformed or foreign-protocol

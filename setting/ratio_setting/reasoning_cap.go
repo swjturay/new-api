@@ -5,6 +5,9 @@ import "slices"
 var reasoningLevels = [...]string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 
 func ReasoningEffortRank(effort string) int {
+	if effort == "disabled" {
+		effort = "persistent"
+	}
 	return slices.Index(reasoningLevels[:], effort)
 }
 
