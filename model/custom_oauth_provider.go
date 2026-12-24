@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -50,6 +51,7 @@ type CustomOAuthProvider struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint" gorm:"type:varchar(512)"`                // Authorization URL
 	TokenEndpoint         string `json:"token_endpoint" gorm:"type:varchar(512)"`                        // Token exchange URL
 	UserInfoEndpoint      string `json:"user_info_endpoint" gorm:"type:varchar(512)"`                    // User info URL
+	LogoutEndpoint        string `json:"logout_endpoint" gorm:"type:varchar(512);default:''"`            // Optional IdP logout redirect URL/template
 	Scopes                string `json:"scopes" gorm:"type:varchar(256);default:'openid profile email'"` // OAuth scopes
 
 	// Field mapping configuration (supports JSONPath via gjson)
@@ -197,6 +199,17 @@ func validateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	}
 	if provider.UserInfoEndpoint == "" {
 		return errors.New("user info endpoint is required")
+	}
+	provider.LogoutEndpoint = strings.TrimSpace(provider.LogoutEndpoint)
+	if provider.LogoutEndpoint != "" {
+		sample := strings.NewReplacer(
+			"{client_id}", "client",
+			"{redirect}", "https%3A%2F%2Fexample.com%2Fsign-in",
+		).Replace(provider.LogoutEndpoint)
+		parsed, err := url.Parse(sample)
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+			return errors.New("logout endpoint must be a valid https URL")
+		}
 	}
 
 	// Set defaults for field mappings if empty

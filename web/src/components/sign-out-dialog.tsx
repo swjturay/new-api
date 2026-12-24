@@ -32,6 +32,20 @@ interface SignOutDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
+function parseHttpsLogoutRedirectUrl(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null
+  const raw = (data as { logout_redirect_url?: unknown }).logout_redirect_url
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' ? parsed.toString() : null
+  } catch {
+    return null
+  }
+}
+
 export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -48,6 +62,11 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
       }
 
       clearAuthenticatedClientState(queryClient)
+      const logoutRedirectUrl = parseHttpsLogoutRedirectUrl(response.data)
+      if (logoutRedirectUrl) {
+        window.location.assign(logoutRedirectUrl)
+        return
+      }
       toast.success(t('Signed out'))
       void navigate({ to: '/sign-in', replace: true })
     } catch (error: unknown) {

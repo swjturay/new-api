@@ -99,6 +99,7 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
       authorization_endpoint: '',
       token_endpoint: '',
       user_info_endpoint: '',
+      logout_endpoint: '',
       scopes: '',
       user_id_field: '',
       username_field: '',
@@ -130,6 +131,7 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
         authorization_endpoint: props.provider.authorization_endpoint,
         token_endpoint: props.provider.token_endpoint,
         user_info_endpoint: props.provider.user_info_endpoint,
+        logout_endpoint: props.provider.logout_endpoint || '',
         scopes: props.provider.scopes || '',
         user_id_field: props.provider.user_id_field,
         username_field: props.provider.username_field || '',
@@ -499,6 +501,28 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
                       {...field}
                     />
                   </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='logout_endpoint'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Logout Endpoint')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder='https://provider.com/oauth2/logout?clientId={client_id}&redirect={redirect}'
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Optional HTTPS URL to clear IdP session on sign out. Supports {client_id} and {redirect} placeholders.'
+                    )}
+                  </FormDescription>
                   <FormMessage />
                 </FormItem>
               )}

@@ -30,6 +30,7 @@ type CustomOAuthProviderResponse struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	UserInfoEndpoint      string `json:"user_info_endpoint"`
+	LogoutEndpoint        string `json:"logout_endpoint"`
 	Scopes                string `json:"scopes"`
 	UserIdField           string `json:"user_id_field"`
 	UsernameField         string `json:"username_field"`
@@ -60,6 +61,7 @@ func toCustomOAuthProviderResponse(p *model.CustomOAuthProvider) *CustomOAuthPro
 		AuthorizationEndpoint: p.AuthorizationEndpoint,
 		TokenEndpoint:         p.TokenEndpoint,
 		UserInfoEndpoint:      p.UserInfoEndpoint,
+		LogoutEndpoint:        p.LogoutEndpoint,
 		Scopes:                p.Scopes,
 		UserIdField:           p.UserIdField,
 		UsernameField:         p.UsernameField,
@@ -125,6 +127,7 @@ type CreateCustomOAuthProviderRequest struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint" binding:"required"`
 	TokenEndpoint         string `json:"token_endpoint" binding:"required"`
 	UserInfoEndpoint      string `json:"user_info_endpoint" binding:"required"`
+	LogoutEndpoint        string `json:"logout_endpoint"`
 	Scopes                string `json:"scopes"`
 	UserIdField           string `json:"user_id_field"`
 	UsernameField         string `json:"username_field"`
@@ -243,6 +246,7 @@ func CreateCustomOAuthProvider(c *gin.Context) {
 		AuthorizationEndpoint: req.AuthorizationEndpoint,
 		TokenEndpoint:         req.TokenEndpoint,
 		UserInfoEndpoint:      req.UserInfoEndpoint,
+		LogoutEndpoint:        req.LogoutEndpoint,
 		Scopes:                req.Scopes,
 		UserIdField:           req.UserIdField,
 		UsernameField:         req.UsernameField,
@@ -276,6 +280,7 @@ type UpdateCustomOAuthProviderRequest struct {
 	AuthorizationEndpoint string  `json:"authorization_endpoint"`
 	TokenEndpoint         string  `json:"token_endpoint"`
 	UserInfoEndpoint      string  `json:"user_info_endpoint"`
+	LogoutEndpoint        *string `json:"logout_endpoint"` // Optional: if nil, keep existing
 	Scopes                string  `json:"scopes"`
 	UserIdField           string  `json:"user_id_field"`
 	UsernameField         string  `json:"username_field"`
@@ -351,6 +356,9 @@ func UpdateCustomOAuthProvider(c *gin.Context) {
 	}
 	if req.UserInfoEndpoint != "" {
 		provider.UserInfoEndpoint = req.UserInfoEndpoint
+	}
+	if req.LogoutEndpoint != nil {
+		provider.LogoutEndpoint = *req.LogoutEndpoint
 	}
 	if req.Scopes != "" {
 		provider.Scopes = req.Scopes

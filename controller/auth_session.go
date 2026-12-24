@@ -3,12 +3,14 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -44,6 +46,77 @@ func RefreshAuth(c *gin.Context) {
 	})
 }
 
+func buildCustomOAuthLogoutURL(cfg *model.CustomOAuthProvider, serverBase string) string {
+	if cfg == nil || !cfg.Enabled {
+		return ""
+	}
+	endpoint := strings.TrimSpace(cfg.LogoutEndpoint)
+	if endpoint == "" {
+		return ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(serverBase), "/")
+	if base == "" {
+		return ""
+	}
+	postLogoutRedirect := base + "/sign-in"
+	clientID := strings.TrimSpace(cfg.ClientId)
+
+	var candidate string
+	if strings.Contains(endpoint, "{client_id}") || strings.Contains(endpoint, "{redirect}") {
+		candidate = strings.NewReplacer(
+			"{client_id}", url.QueryEscape(clientID),
+			"{redirect}", url.QueryEscape(postLogoutRedirect),
+		).Replace(endpoint)
+	} else {
+		parsed, err := url.Parse(endpoint)
+		if err != nil {
+			return ""
+		}
+		q := parsed.Query()
+		if clientID != "" && q.Get("clientId") == "" {
+			q.Set("clientId", clientID)
+		}
+		if q.Get("redirect") == "" {
+			q.Set("redirect", postLogoutRedirect)
+		}
+		parsed.RawQuery = q.Encode()
+		candidate = parsed.String()
+	}
+
+	parsed, err := url.Parse(candidate)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+		return ""
+	}
+	return parsed.String()
+}
+
+func resolveSessionLogoutRedirectURL(c *gin.Context, sid string) string {
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return ""
+	}
+	session, err := model.GetUserSessionCached(sid)
+	if err != nil || session == nil {
+		session, err = model.GetUserSessionBySID(sid)
+		if err != nil || session == nil {
+			return ""
+		}
+	}
+	if !strings.HasPrefix(session.LoginMethod, "oauth:") {
+		return ""
+	}
+	slug := strings.TrimSpace(strings.TrimPrefix(session.LoginMethod, "oauth:"))
+	if slug == "" {
+		return ""
+	}
+	provider := oauth.GetProvider(slug)
+	generic, ok := provider.(*oauth.GenericOAuthProvider)
+	if !ok || generic == nil {
+		return ""
+	}
+	return buildCustomOAuthLogoutURL(generic.GetConfig(), resolveOAuthServerBase(c))
+}
+
 func AuthLogout(c *gin.Context) {
 	setAuthNoStore(c)
 	expectedSID := strings.TrimSpace(c.GetHeader("X-Auth-Session"))
@@ -60,6 +133,7 @@ func AuthLogout(c *gin.Context) {
 				writeAuthSessionError(c, service.ErrLoginSessionMismatch)
 				return
 			}
+			logoutRedirectURL := resolveSessionLogoutRedirectURL(c, identity.SessionID)
 			if _, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "logout"); err != nil {
 				writeAuthSessionError(c, err)
 				return
@@ -73,10 +147,14 @@ func AuthLogout(c *gin.Context) {
 				service.ClearRefreshCookie(c)
 				cookieCleared = true
 			}
+			data := gin.H{"revoked_sid": identity.SessionID, "cookie_cleared": cookieCleared}
+			if logoutRedirectURL != "" {
+				data["logout_redirect_url"] = logoutRedirectURL
+			}
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"message": "",
-				"data":    gin.H{"revoked_sid": identity.SessionID, "cookie_cleared": cookieCleared},
+				"data":    data,
 			})
 			return
 		}
@@ -86,11 +164,23 @@ func AuthLogout(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 		return
 	}
+	logoutRedirectURL := ""
+	if hasCookieSID {
+		logoutRedirectURL = resolveSessionLogoutRedirectURL(c, cookieSID)
+	}
 	if err := service.RevokeByRefreshToken(rawRefreshToken, expectedSID, "logout"); err != nil {
 		writeAuthSessionError(c, err)
 		return
 	}
 	service.ClearRefreshCookie(c)
+	if logoutRedirectURL != "" {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"message": "",
+			"data":    gin.H{"logout_redirect_url": logoutRedirectURL},
+		})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 

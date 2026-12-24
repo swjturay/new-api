@@ -33,6 +33,7 @@ export interface CustomOAuthProvider {
   authorization_endpoint: string
   token_endpoint: string
   user_info_endpoint: string
+  logout_endpoint?: string
   scopes: string
   user_id_field: string
   username_field: string
@@ -66,6 +67,7 @@ export const customOAuthFormSchema = z.object({
     .min(1, 'Authorization endpoint is required'),
   token_endpoint: z.string().min(1, 'Token endpoint is required'),
   user_info_endpoint: z.string().min(1, 'User info endpoint is required'),
+  logout_endpoint: z.string().optional().default(''),
   scopes: z.string().optional().default(''),
   user_id_field: z.string().min(1, 'User ID field is required'),
   username_field: z.string().optional().default(''),
@@ -108,6 +110,7 @@ export interface OAuthPreset {
   authorization_endpoint: string
   token_endpoint: string
   user_info_endpoint: string
+  logout_endpoint?: string
   scopes: string
   user_id_field: string
   username_field: string
