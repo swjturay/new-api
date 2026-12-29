@@ -1199,6 +1199,7 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		return nil, types.NewErrorWithStatusCode(errors.New(message), code, selectErr.StatusCode, types.ErrOptionWithSkipRetry())
 	}
 	if err := middleware.SetupContextForSelectedChannel(c, channel, modelName); err != nil {
+		service.ReleaseChannelAffinityReservation(c)
 		return nil, err
 	}
 	return channel, nil

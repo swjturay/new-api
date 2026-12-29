@@ -367,10 +367,14 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	}
 
 	usingGroup := retry.TokenGroup
+	affinityHasLiveBinding := false
 	if retry.GetRetry() == 0 {
 		preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup)
 		if boundID > 0 {
 			preferredChannelID, found = boundID, true
+		}
+		if found && boundID == 0 {
+			affinityHasLiveBinding = true
 		}
 		if found && (boundID > 0 || RequestPolicy(c).SessionMode == "strict" || !channelCoolingDown(preferredChannelID)) {
 			preferred, err := model.CacheGetChannel(preferredChannelID)
@@ -389,6 +393,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 			if !ShouldKeepChannelAffinityOnChannelDisabled() {
 				ClearCurrentChannelAffinityCache(c)
+				affinityHasLiveBinding = false
 			}
 			if RequestPolicy(c).SessionMode == "strict" {
 				return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "strict_session_binding_unavailable"}
@@ -430,6 +435,25 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
 			Params:     map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName},
 			FilterKind: kind, Channel: channel, NoAvailableChannel: true,
+		}
+	}
+	if retry.GetRetry() == 0 && boundID == 0 && !affinityHasLiveBinding {
+		if winnerID, reservedBySelf, ok := ReserveChannelAffinity(c, channel.Id); ok && !reservedBySelf && winnerID != channel.Id {
+			if RequestPolicy(c).SessionMode == "strict" || !channelCoolingDown(winnerID) {
+				winner, err := model.CacheGetChannel(winnerID)
+				if err == nil && winner != nil && winner.Status == common.ChannelStatusEnabled {
+					if ok, _ := model.ChannelSatisfiesFilters(winner, modelName, constraints.Filters); ok {
+						if group, enabled := eligibleChannelGroup(c, usingGroup, modelName, winner.Id); enabled {
+							MarkChannelAffinityUsed(c, group, winner.Id)
+							return winner, group, nil
+						}
+					}
+					// The winning channel is healthy and enabled, just incompatible with
+					// this request's model or filters. Keep the local fallback without
+					// overwriting the active session binding on completion.
+					MarkChannelAffinitySkipRecord(c)
+				}
+			}
 		}
 	}
 	return channel, selectGroup, nil

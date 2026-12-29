@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"hash/fnv"
 	"maps"
 	"strconv"
@@ -21,12 +22,17 @@ import (
 )
 
 const (
-	ginKeyChannelAffinityCacheKey    = "channel_affinity_cache_key"
-	ginKeyChannelAffinityTTLSeconds  = "channel_affinity_ttl_seconds"
-	ginKeyChannelAffinityMeta        = "channel_affinity_meta"
-	ginKeyChannelAffinityLogInfo     = "channel_affinity_log_info"
-	ginKeyChannelAffinitySkipRetry   = "channel_affinity_skip_retry_on_failure"
-	ginKeyChannelAffinityRetryOffset = "channel_affinity_retry_offset"
+	ginKeyChannelAffinityCacheKey        = "channel_affinity_cache_key"
+	ginKeyChannelAffinityTTLSeconds      = "channel_affinity_ttl_seconds"
+	ginKeyChannelAffinityMeta            = "channel_affinity_meta"
+	ginKeyChannelAffinityLogInfo         = "channel_affinity_log_info"
+	ginKeyChannelAffinitySkipRetry       = "channel_affinity_skip_retry_on_failure"
+	ginKeyChannelAffinityRetryOffset     = "channel_affinity_retry_offset"
+	ginKeyChannelAffinityReservedChannel = "channel_affinity_reserved_channel"
+	ginKeyChannelAffinityReserveTTL      = "channel_affinity_reserve_ttl"
+	ginKeyChannelAffinitySkipRecord      = "channel_affinity_skip_record"
+
+	defaultChannelAffinityReserveTTL = 60 * time.Second
 
 	channelAffinityCacheNamespace           = "new-api:channel_affinity:v1"
 	channelAffinityUsageCacheStatsNamespace = "new-api:channel_affinity_usage_cache_stats:v1"
@@ -726,8 +732,93 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, other *model.LogOther) {
 	other.SetAdmin("channel_affinity", anyInfo)
 }
 
+func MarkChannelAffinitySkipRecord(c *gin.Context) {
+	if c != nil {
+		c.Set(ginKeyChannelAffinitySkipRecord, true)
+	}
+}
+
+// ReserveChannelAffinity atomically claims a short-lived affinity binding on
+// channel selection so concurrent first-turn requests (such as title naming
+// and initial message generation) converge to the same channel before calling
+// upstream. When another request already reserved the key, it returns that
+// winner channel ID with reservedBySelf=false.
+func ReserveChannelAffinity(c *gin.Context, candidateChannelID int) (winnerChannelID int, reservedBySelf bool, ok bool) {
+	if c == nil || candidateChannelID <= 0 {
+		return candidateChannelID, false, false
+	}
+	setting := operation_setting.GetChannelAffinitySetting()
+	if setting == nil || !setting.Enabled || RequestPolicy(c).SessionMode == "off" {
+		return candidateChannelID, false, false
+	}
+	cacheKey, ttlSeconds, hasCtx := getChannelAffinityContext(c)
+	if !hasCtx || cacheKey == "" {
+		return candidateChannelID, false, false
+	}
+	if ttlSeconds <= 0 {
+		ttlSeconds = setting.DefaultTTLSeconds
+	}
+	if ttlSeconds <= 0 {
+		ttlSeconds = 3600
+	}
+	reserveTTL := min(time.Duration(ttlSeconds)*time.Second, defaultChannelAffinityReserveTTL)
+
+	opCtx := context.Background()
+	if c.Request != nil {
+		opCtx = c.Request.Context()
+	}
+	cache := getChannelAffinityCache()
+	actualID, created, err := cache.GetOrSetWithTTL(opCtx, cacheKey, candidateChannelID, reserveTTL)
+	if err != nil {
+		common.SysError(common.LogText("channel affinity cache reserve failed: key=%s, err=%v", cacheKey, err))
+		MarkChannelAffinitySkipRecord(c)
+		return candidateChannelID, false, false
+	}
+	if created {
+		c.Set(ginKeyChannelAffinityReservedChannel, candidateChannelID)
+		c.Set(ginKeyChannelAffinityReserveTTL, reserveTTL)
+		return candidateChannelID, true, true
+	}
+	return actualID, false, true
+}
+
+// ReleaseChannelAffinityReservation removes a tentative binding created by the
+// current request when it fails before succeeding. Confirmed bindings (promoted
+// beyond the short reservation TTL) or bindings switched to another channel
+// are left untouched.
+func ReleaseChannelAffinityReservation(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	reservedID := c.GetInt(ginKeyChannelAffinityReservedChannel)
+	if reservedID <= 0 {
+		return false
+	}
+	cacheKey, _, ok := getChannelAffinityContext(c)
+	if !ok || cacheKey == "" {
+		return false
+	}
+	reserveTTL := defaultChannelAffinityReserveTTL
+	if v, exists := c.Get(ginKeyChannelAffinityReserveTTL); exists {
+		if d, ok := v.(time.Duration); ok && d > 0 {
+			reserveTTL = d
+		}
+	}
+	cache := getChannelAffinityCache()
+	deleted, err := cache.DeleteIfMatches(context.Background(), cacheKey, reservedID, reserveTTL)
+	if err != nil {
+		common.SysError(common.LogText("channel affinity reservation release failed: key=%s, err=%v", cacheKey, err))
+		return false
+	}
+	c.Set(ginKeyChannelAffinityReservedChannel, 0)
+	return deleted
+}
+
 func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if channelID <= 0 {
+		return
+	}
+	if c != nil && c.GetBool(ginKeyChannelAffinitySkipRecord) {
 		return
 	}
 	setting := operation_setting.GetChannelAffinitySetting()
@@ -737,9 +828,10 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if setting == nil || !setting.Enabled {
 		return
 	}
+	reservedBySelf := c != nil && c.GetInt(ginKeyChannelAffinityReservedChannel) > 0
 	if c != nil {
 		if successChannelID := c.GetInt("channel_id"); successChannelID > 0 && successChannelID != channelID {
-			if !setting.SwitchOnSuccess {
+			if !setting.SwitchOnSuccess && !reservedBySelf {
 				return
 			}
 			channelID = successChannelID
@@ -758,6 +850,10 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	cache := getChannelAffinityCache()
 	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
 		common.SysError(common.LogText("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
+		return
+	}
+	if c != nil {
+		c.Set(ginKeyChannelAffinityReservedChannel, 0)
 	}
 }
 

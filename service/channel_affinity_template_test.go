@@ -6,16 +6,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
+	"github.com/samber/hot"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -483,4 +489,333 @@ func TestSessionRulesInheritOrOverrideGlobalDefault(t *testing.T) {
 			})
 		}
 	}
+}
+
+func setupAffinityReserveTestCache(t *testing.T, useRedis bool) (*cachex.HybridCache[int], *miniredis.Miniredis) {
+	t.Helper()
+	prevCache := channelAffinityCache
+	prevRedisEnabled := common.RedisEnabled
+	prevRDB := common.RDB
+
+	var mr *miniredis.Miniredis
+	var rdb *redis.Client
+	if useRedis {
+		mr = miniredis.RunT(t)
+		rdb = redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		common.RDB = rdb
+		common.RedisEnabled = true
+	} else {
+		common.RDB = nil
+		common.RedisEnabled = false
+	}
+
+	// Ensure once has fired before swapping the singleton cache for this test.
+	_ = getChannelAffinityCache()
+	testCache := cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+		Namespace:  cachex.Namespace(channelAffinityCacheNamespace),
+		Redis:      rdb,
+		RedisCodec: cachex.IntCodec{},
+		RedisEnabled: func() bool {
+			return useRedis
+		},
+		Memory: func() *hot.HotCache[string, int] {
+			return hot.NewHotCache[string, int](hot.LRU, 1000).
+				WithTTL(time.Hour).
+				Build()
+		},
+	})
+	channelAffinityCache = testCache
+
+	t.Cleanup(func() {
+		channelAffinityCache = prevCache
+		common.RedisEnabled = prevRedisEnabled
+		common.RDB = prevRDB
+		if rdb != nil {
+			_ = rdb.Close()
+		}
+	})
+	return testCache, mr
+}
+
+func configureAffinityRuleForReserveTest(t *testing.T, switchOnSuccess bool) operation_setting.ChannelAffinityRule {
+	t.Helper()
+	setting := operation_setting.GetChannelAffinitySetting()
+	prev := *setting
+	t.Cleanup(func() { *setting = prev })
+
+	rule := operation_setting.ChannelAffinityRule{
+		Name:              "opencode-chat-session",
+		ModelRegex:        []string{"^deepseek-.*", "^claude-.*"},
+		PathRegex:         []string{"/(chat/completions|messages)$"},
+		KeySources:        []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "x-opencode-session"}},
+		TTLSeconds:        1800,
+		SessionMode:       "prefer",
+		IncludeRuleName:   true,
+		IncludeUsingGroup: true,
+	}
+	*setting = operation_setting.ChannelAffinitySetting{
+		Enabled:               true,
+		SessionMode:           "prefer",
+		SwitchOnSuccess:       switchOnSuccess,
+		KeepOnChannelDisabled: false,
+		MaxEntries:            1000,
+		DefaultTTLSeconds:     3600,
+		Rules:                 []operation_setting.ChannelAffinityRule{rule},
+	}
+	return rule
+}
+
+func newAffinityTestGinContext(path, sessionID, group string) *gin.Context {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, path, nil)
+	ctx.Request.Header.Set("x-opencode-session", sessionID)
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, group)
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, group)
+	return ctx
+}
+
+func TestSelectChannelForRequestReservesAffinityBeforeUpstream(t *testing.T) {
+	for _, useRedis := range []bool{false, true} {
+		mode := "memory"
+		if useRedis {
+			mode = "redis"
+		}
+		t.Run(mode, func(t *testing.T) {
+			db := setupChannelSelectAutoGroupsTest(t)
+			common.MemoryCacheEnabled = true
+			const group = "shared-deepseek"
+			const modelName = "deepseek-v4.1-flash"
+			for _, id := range []int{101, 102, 103, 104, 105} {
+				createPriorityTestChannel(t, db, id, group, modelName, 10)
+			}
+			model.InitChannelCache()
+
+			cache, mr := setupAffinityReserveTestCache(t, useRedis)
+			rule := configureAffinityRuleForReserveTest(t, true)
+			sessionID := "sess-concurrent-new-" + mode
+			cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, group, sessionID)
+
+			// Simulate concurrent naming + first-message requests on a brand-new session.
+			const concurrentReqs = 8
+			selectedIDs := make([]int, concurrentReqs)
+			ctxs := make([]*gin.Context, concurrentReqs)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range concurrentReqs {
+				ctxs[i] = newAffinityTestGinContext("/v1/chat/completions", sessionID, group)
+				wg.Go(func() {
+					<-start
+					retry := 0
+					ch, _, selectErr := SelectChannelForRequest(ctxs[i], modelName, &RetryParam{
+						Ctx:         ctxs[i],
+						ModelName:   modelName,
+						TokenGroup:  group,
+						RequestPath: "/v1/chat/completions",
+						Retry:       &retry,
+					})
+					require.Nil(t, selectErr)
+					require.NotNil(t, ch)
+					selectedIDs[i] = ch.Id
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			winner := selectedIDs[0]
+			require.GreaterOrEqual(t, winner, 101)
+			for i := range concurrentReqs {
+				assert.Equal(t, winner, selectedIDs[i], "all concurrent first-turn requests must route to the same channel")
+			}
+
+			// Before any upstream completes, the cache already holds the short-TTL reservation.
+			stored, found, err := cache.Get(cacheKeySuffix)
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.Equal(t, winner, stored)
+			if mr != nil {
+				ttl := mr.TTL(cache.FullKey(cacheKeySuffix))
+				assert.Greater(t, ttl, time.Duration(0))
+				assert.LessOrEqual(t, ttl, defaultChannelAffinityReserveTTL)
+			}
+
+			// After upstream succeeds, RecordChannelAffinity promotes TTL to the full rule TTL.
+			ctxs[0].Set("channel_id", winner)
+			RecordChannelAffinity(ctxs[0], winner)
+			if mr != nil {
+				ttl := mr.TTL(cache.FullKey(cacheKeySuffix))
+				assert.Greater(t, ttl, defaultChannelAffinityReserveTTL)
+				assert.LessOrEqual(t, ttl, 1800*time.Second)
+			}
+		})
+	}
+}
+
+func TestChannelAffinityReservationReleaseAndSiblingProtection(t *testing.T) {
+	for _, useRedis := range []bool{false, true} {
+		mode := "memory"
+		if useRedis {
+			mode = "redis"
+		}
+		t.Run(mode, func(t *testing.T) {
+			db := setupChannelSelectAutoGroupsTest(t)
+			common.MemoryCacheEnabled = true
+			const group = "shared-deepseek"
+			const modelName = "deepseek-v4.1-flash"
+			createPriorityTestChannel(t, db, 101, group, modelName, 10)
+			createPriorityTestChannel(t, db, 102, group, modelName, 10)
+			model.InitChannelCache()
+
+			cache, _ := setupAffinityReserveTestCache(t, useRedis)
+			rule := configureAffinityRuleForReserveTest(t, false)
+
+			// 1. Failing sole reserver releases its tentative binding immediately.
+			sessFail := "sess-fail-release-" + mode
+			keyFail := buildChannelAffinityCacheKeySuffix(rule, modelName, group, sessFail)
+			ctxA := newAffinityTestGinContext("/v1/chat/completions", sessFail, group)
+			retryA := 0
+			chA, _, selectErr := SelectChannelForRequest(ctxA, modelName, &RetryParam{
+				Ctx: ctxA, ModelName: modelName, TokenGroup: group, RequestPath: "/v1/chat/completions", Retry: &retryA,
+			})
+			require.Nil(t, selectErr)
+			require.NotNil(t, chA)
+			assert.True(t, ReleaseChannelAffinityReservation(ctxA))
+			_, found, err := cache.Get(keyFail)
+			require.NoError(t, err)
+			assert.False(t, found)
+
+			// 2. Failing reserver must NOT delete a binding already confirmed by a concurrent sibling.
+			sessConfirmed := "sess-sibling-confirmed-" + mode
+			keyConfirmed := buildChannelAffinityCacheKeySuffix(rule, modelName, group, sessConfirmed)
+			ctxFirst := newAffinityTestGinContext("/v1/chat/completions", sessConfirmed, group)
+			retry1 := 0
+			chFirst, _, selectErr := SelectChannelForRequest(ctxFirst, modelName, &RetryParam{
+				Ctx: ctxFirst, ModelName: modelName, TokenGroup: group, RequestPath: "/v1/chat/completions", Retry: &retry1,
+			})
+			require.Nil(t, selectErr)
+
+			ctxSibling := newAffinityTestGinContext("/v1/chat/completions", sessConfirmed, group)
+			retry2 := 0
+			chSibling, _, selectErr := SelectChannelForRequest(ctxSibling, modelName, &RetryParam{
+				Ctx: ctxSibling, ModelName: modelName, TokenGroup: group, RequestPath: "/v1/chat/completions", Retry: &retry2,
+			})
+			require.Nil(t, selectErr)
+			assert.Equal(t, chFirst.Id, chSibling.Id)
+
+			// Sibling finishes first and confirms binding with full 1800s TTL.
+			ctxSibling.Set("channel_id", chSibling.Id)
+			RecordChannelAffinity(ctxSibling, chSibling.Id)
+
+			// Original reserver later fails; release must leave confirmed binding intact.
+			assert.False(t, ReleaseChannelAffinityReservation(ctxFirst))
+			stored, found, err := cache.Get(keyConfirmed)
+			require.NoError(t, err)
+			assert.True(t, found)
+			assert.Equal(t, chFirst.Id, stored)
+
+			// 3. Reserver that retries onto another channel updates the binding even when SwitchOnSuccess=false.
+			sessRetry := "sess-reserver-retry-" + mode
+			keyRetry := buildChannelAffinityCacheKeySuffix(rule, modelName, group, sessRetry)
+			ctxRetry := newAffinityTestGinContext("/v1/chat/completions", sessRetry, group)
+			retry3 := 0
+			chInitial, _, selectErr := SelectChannelForRequest(ctxRetry, modelName, &RetryParam{
+				Ctx: ctxRetry, ModelName: modelName, TokenGroup: group, RequestPath: "/v1/chat/completions", Retry: &retry3,
+			})
+			require.Nil(t, selectErr)
+			altID := 102
+			if chInitial.Id == 102 {
+				altID = 101
+			}
+			ctxRetry.Set("channel_id", altID)
+			RecordChannelAffinity(ctxRetry, chInitial.Id)
+			stored, found, err = cache.Get(keyRetry)
+			require.NoError(t, err)
+			assert.True(t, found)
+			assert.Equal(t, altID, stored)
+		})
+	}
+}
+
+func TestChannelAffinityIncompatibleFallbackDoesNotOverwriteWinner(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	common.MemoryCacheEnabled = true
+	const group = "shared-deepseek"
+	// #101 only supports deepseek-v4.1-flash; #102 only supports claude-opus-4-8.
+	createPriorityTestChannel(t, db, 101, group, "deepseek-v4.1-flash", 10)
+	createPriorityTestChannel(t, db, 102, group, "claude-opus-4-8", 10)
+	model.InitChannelCache()
+
+	cache, _ := setupAffinityReserveTestCache(t, true)
+	rule := configureAffinityRuleForReserveTest(t, true)
+	sessionID := "sess-cross-model"
+	cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, "deepseek-v4.1-flash", group, sessionID)
+
+	// Simulate microsecond race: ctxA and ctxB both pass Get before ctxA reserves #101.
+	ctxA := newAffinityTestGinContext("/v1/chat/completions", sessionID, group)
+	ctxB := newAffinityTestGinContext("/v1/chat/completions", sessionID, group)
+
+	// Pre-evaluate rule on ctxB while cache is still empty (MISS), then let ctxA reserve #101.
+	_, found := GetPreferredChannelByAffinity(ctxB, "claude-opus-4-8", group)
+	require.False(t, found)
+
+	retryA := 0
+	chA, _, selectErr := SelectChannelForRequest(ctxA, "deepseek-v4.1-flash", &RetryParam{
+		Ctx: ctxA, ModelName: "deepseek-v4.1-flash", TokenGroup: group, RequestPath: "/v1/chat/completions", Retry: &retryA,
+	})
+	require.Nil(t, selectErr)
+	assert.Equal(t, 101, chA.Id)
+
+	// ctxB now calls SelectChannelForRequest with claude-opus-4-8: #101 is incompatible,
+	// so ctxB falls back to #102 and must NOT clobber #101 on completion.
+	winnerID, reservedBySelf, ok := ReserveChannelAffinity(ctxB, 102)
+	require.True(t, ok)
+	assert.False(t, reservedBySelf)
+	assert.Equal(t, 101, winnerID)
+	MarkChannelAffinitySkipRecord(ctxB)
+	ctxB.Set("channel_id", 102)
+	RecordChannelAffinity(ctxB, 102)
+
+	stored, found, err := cache.Get(cacheKeySuffix)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, 101, stored)
+}
+
+func TestChannelAffinityCooldownBypassStillSwitchesOnSuccess(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	common.MemoryCacheEnabled = true
+	const group = "shared-deepseek"
+	const modelName = "deepseek-v4.1-flash"
+	createPriorityTestChannel(t, db, 101, group, modelName, 10)
+	createPriorityTestChannel(t, db, 102, group, modelName, 10)
+	model.InitChannelCache()
+
+	cache, _ := setupAffinityReserveTestCache(t, true)
+	rule := configureAffinityRuleForReserveTest(t, true)
+	sessionID := "sess-cooldown-bypass"
+	cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, group, sessionID)
+
+	require.NoError(t, cache.SetWithTTL(cacheKeySuffix, 101, 1800*time.Second))
+	markChannelCooldownForTest(t, 101)
+
+	ctx := newAffinityTestGinContext("/v1/chat/completions", sessionID, group)
+	retry := 0
+	ch, _, selectErr := SelectChannelForRequest(ctx, modelName, &RetryParam{
+		Ctx: ctx, ModelName: modelName, TokenGroup: group, RequestPath: "/v1/chat/completions", Retry: &retry,
+	})
+	require.Nil(t, selectErr)
+	require.NotNil(t, ch)
+	assert.Equal(t, 102, ch.Id)
+
+	ctx.Set("channel_id", 102)
+	RecordChannelAffinity(ctx, 102)
+	stored, found, err := cache.Get(cacheKeySuffix)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, 102, stored)
+}
+
+func markChannelCooldownForTest(t *testing.T, channelID int) {
+	t.Helper()
+	SetChannelCooldown(channelID, 30*time.Second)
+	t.Cleanup(func() { channelCooldowns.Delete(channelID) })
 }

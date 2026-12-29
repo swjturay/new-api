@@ -3,6 +3,7 @@ package cachex
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +16,22 @@ const (
 	defaultRedisOpTimeout   = 2 * time.Second
 	defaultRedisScanTimeout = 30 * time.Second
 	defaultRedisDelTimeout  = 10 * time.Second
+	memTentativePruneLimit  = 4096
 )
+
+var deleteIfMatchesScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+	return 0
+end
+local maxTTL = tonumber(ARGV[2])
+if maxTTL and maxTTL > 0 then
+	local ttl = redis.call("PTTL", KEYS[1])
+	if ttl < 0 or ttl > maxTTL then
+		return 0
+	end
+end
+return redis.call("UNLINK", KEYS[1])
+`)
 
 type HybridCacheConfig[V any] struct {
 	Namespace Namespace
@@ -37,10 +53,11 @@ type HybridCache[V any] struct {
 	redisCodec   ValueCodec[V]
 	redisEnabled func() bool
 
-	insertMu sync.Mutex
-	memOnce  sync.Once
-	memInit  func() *hot.HotCache[string, V]
-	mem      *hot.HotCache[string, V]
+	insertMu     sync.Mutex
+	memOnce      sync.Once
+	memInit      func() *hot.HotCache[string, V]
+	mem          *hot.HotCache[string, V]
+	memTentative map[string]time.Time
 }
 
 func NewHybridCache[V any](cfg HybridCacheConfig[V]) *HybridCache[V] {
@@ -123,8 +140,150 @@ func (c *HybridCache[V]) SetWithTTL(key string, v V, ttl time.Duration) error {
 		defer cancel()
 		return c.redis.Set(ctx, full, raw, ttl).Err()
 	}
+	c.insertMu.Lock()
+	defer c.insertMu.Unlock()
 	c.memCache().SetWithTTL(full, v, ttl)
+	delete(c.memTentative, full)
 	return nil
+}
+
+// GetOrSetWithTTL atomically inserts v when key is absent, or returns the
+// existing live value when another caller already bound the key.
+func (c *HybridCache[V]) GetOrSetWithTTL(ctx context.Context, key string, v V, ttl time.Duration) (actual V, created bool, err error) {
+	full := c.ns.FullKey(key)
+	if full == "" {
+		return v, false, nil
+	}
+	if c.redisOn() {
+		raw, encErr := c.redisCodec.Encode(v)
+		if encErr != nil {
+			var zero V
+			return zero, false, encErr
+		}
+		opCtx := ctx
+		var cancel context.CancelFunc
+		if opCtx == nil {
+			opCtx, cancel = context.WithTimeout(context.Background(), defaultRedisOpTimeout)
+			defer cancel()
+		} else if _, hasDeadline := opCtx.Deadline(); !hasDeadline {
+			opCtx, cancel = context.WithTimeout(opCtx, defaultRedisOpTimeout)
+			defer cancel()
+		}
+		for range 2 {
+			ok, setErr := c.redis.SetNX(opCtx, full, raw, ttl).Result()
+			if setErr != nil {
+				var zero V
+				return zero, false, setErr
+			}
+			if ok {
+				return v, true, nil
+			}
+			existingRaw, getErr := c.redis.Get(opCtx, full).Result()
+			if errors.Is(getErr, redis.Nil) {
+				// Key expired between SetNX and Get; retry once.
+				continue
+			}
+			if getErr != nil {
+				var zero V
+				return zero, false, getErr
+			}
+			existing, decErr := c.redisCodec.Decode(existingRaw)
+			if decErr != nil {
+				var zero V
+				return zero, false, decErr
+			}
+			return existing, false, nil
+		}
+		var zero V
+		return zero, false, redis.Nil
+	}
+
+	c.insertMu.Lock()
+	defer c.insertMu.Unlock()
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			var zero V
+			return zero, false, ctxErr
+		}
+	}
+	cache := c.memCache()
+	if existing, found, getErr := cache.Get(full); getErr != nil || found {
+		return existing, false, getErr
+	}
+	cache.SetWithTTL(full, v, ttl)
+	now := time.Now()
+	if c.memTentative == nil {
+		c.memTentative = make(map[string]time.Time)
+	} else if len(c.memTentative) >= memTentativePruneLimit {
+		for k, exp := range c.memTentative {
+			if !exp.After(now) {
+				delete(c.memTentative, k)
+			}
+		}
+	}
+	c.memTentative[full] = now.Add(ttl)
+	return v, true, nil
+}
+
+// DeleteIfMatches atomically removes key only when its current value equals
+// expected. When maxRemainingTTL > 0, removal is also skipped if the key has
+// been promoted beyond that remaining TTL (or confirmed via SetWithTTL in
+// memory mode).
+func (c *HybridCache[V]) DeleteIfMatches(ctx context.Context, key string, expected V, maxRemainingTTL time.Duration) (bool, error) {
+	full := c.ns.FullKey(key)
+	if full == "" {
+		return false, nil
+	}
+	if c.redisOn() {
+		raw, encErr := c.redisCodec.Encode(expected)
+		if encErr != nil {
+			return false, encErr
+		}
+		opCtx := ctx
+		var cancel context.CancelFunc
+		if opCtx == nil {
+			opCtx, cancel = context.WithTimeout(context.Background(), defaultRedisOpTimeout)
+			defer cancel()
+		} else if _, hasDeadline := opCtx.Deadline(); !hasDeadline {
+			opCtx, cancel = context.WithTimeout(opCtx, defaultRedisOpTimeout)
+			defer cancel()
+		}
+		var maxTTLMs int64
+		if maxRemainingTTL > 0 {
+			maxTTLMs = maxRemainingTTL.Milliseconds()
+		}
+		deleted, err := deleteIfMatchesScript.Run(opCtx, c.redis, []string{full}, raw, maxTTLMs).Int64()
+		if err != nil {
+			return false, err
+		}
+		return deleted > 0, nil
+	}
+
+	c.insertMu.Lock()
+	defer c.insertMu.Unlock()
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr
+		}
+	}
+	cache := c.memCache()
+	existing, found, err := cache.Get(full)
+	if err != nil || !found {
+		delete(c.memTentative, full)
+		return false, err
+	}
+	if !reflect.DeepEqual(existing, expected) {
+		return false, nil
+	}
+	if maxRemainingTTL > 0 {
+		exp, tentative := c.memTentative[full]
+		if !tentative || time.Until(exp) > maxRemainingTTL {
+			return false, nil
+		}
+	}
+	deleted := cache.Delete(full)
+	delete(c.memTentative, full)
+	return deleted, nil
 }
 
 // SetIfAbsentWithTTL preserves the first live binding when independent
@@ -195,7 +354,10 @@ func (c *HybridCache[V]) Purge() error {
 		return err
 	}
 
+	c.insertMu.Lock()
 	c.memCache().Purge()
+	clear(c.memTentative)
+	c.insertMu.Unlock()
 	return nil
 }
 
@@ -293,7 +455,13 @@ func (c *HybridCache[V]) DeleteMany(keys []string) (map[string]bool, error) {
 		return res, nil
 	}
 
-	return c.memCache().DeleteMany(fullKeys), nil
+	c.insertMu.Lock()
+	defer c.insertMu.Unlock()
+	res = c.memCache().DeleteMany(fullKeys)
+	for _, k := range fullKeys {
+		delete(c.memTentative, k)
+	}
+	return res, nil
 }
 
 func (c *HybridCache[V]) Capacity() (mainCacheCapacity int, missingCacheCapacity int) {

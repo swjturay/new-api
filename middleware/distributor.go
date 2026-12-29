@@ -158,6 +158,7 @@ func Distribute() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if err := SetupContextForSelectedChannel(c, channel, modelRequest.Model); err != nil && common.GetContextKeyInt(c, constant.ContextKeyResponsesBoundChannel) != 0 {
+			service.ReleaseChannelAffinityReservation(c)
 			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgRelayResponseChannelUnavailable))
 			return
 		}
@@ -166,7 +167,11 @@ func Distribute() func(c *gin.Context) {
 			policy := service.RequestPolicy(c)
 			if policy.Attempts == 0 || policy.Successful {
 				service.RecordChannelAffinity(c, channel.Id)
+			} else {
+				service.ReleaseChannelAffinityReservation(c)
 			}
+		} else if channel != nil {
+			service.ReleaseChannelAffinityReservation(c)
 		}
 	}
 }
