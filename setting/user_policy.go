@@ -10,7 +10,16 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-var DefaultUserMaxConcurrency atomic.Int64
+const (
+	MaxUserConcurrencyQueueTimeoutSeconds = 300
+	MaxUserConcurrencyMaxQueueSize        = 100
+)
+
+var (
+	DefaultUserMaxConcurrency          atomic.Int64
+	UserConcurrencyQueueTimeoutSeconds atomic.Int64
+	UserConcurrencyMaxQueueSize        atomic.Int64
+)
 
 const RegisterSubscriptionPlansOption = "DefaultRegisterSubscriptionPlanIDs"
 

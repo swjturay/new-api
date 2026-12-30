@@ -32,7 +32,7 @@ type outboundImageCounter interface {
 
 // ServerShutdownContextKey holds the independent server lifetime so a detached
 // image request can still stop on shutdown.
-type ServerShutdownContextKey struct{}
+type ServerShutdownContextKey = constant.ServerShutdownContextKey
 
 func imageRequestContext(parent context.Context) (context.Context, context.CancelFunc) {
 	timeout := 180 * time.Second

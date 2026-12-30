@@ -79,18 +79,18 @@ const (
 	ContextKeyAdminRejectReason ContextKey = "admin_reject_reason"
 
 	// ContextKeyLanguage stores the user's language preference for i18n
-	ContextKeyLanguage              ContextKey = "language"
-	ContextKeyIsStream              ContextKey = "is_stream"
-	ContextKeyResponseStreamStatus  ContextKey = "response_stream_status"
-	ContextKeyResponsesBoundKey     ContextKey = "responses_bound_key"
-	ContextKeyPreviousResponseID    ContextKey = "previous_response_id"
-	ContextKeyResponsesBoundChannel ContextKey = "responses_bound_channel"
-	ContextKeyPreOutputSwitches          ContextKey = "pre_output_switches"
-	ContextKeyStripEncryptedContent      ContextKey = "strip_encrypted_content"
-	ContextKeyEncryptedContentFallback   ContextKey = "encrypted_content_fallback"
-	ContextKeyOpenAISessionTenant        ContextKey = "openai_session_tenant"
-	ContextKeyOpenAISessionSeed     ContextKey = "openai_session_seed"
-	ContextKeyOpenAISessionSalted   ContextKey = "openai_session_salted"
+	ContextKeyLanguage                 ContextKey = "language"
+	ContextKeyIsStream                 ContextKey = "is_stream"
+	ContextKeyResponseStreamStatus     ContextKey = "response_stream_status"
+	ContextKeyResponsesBoundKey        ContextKey = "responses_bound_key"
+	ContextKeyPreviousResponseID       ContextKey = "previous_response_id"
+	ContextKeyResponsesBoundChannel    ContextKey = "responses_bound_channel"
+	ContextKeyPreOutputSwitches        ContextKey = "pre_output_switches"
+	ContextKeyStripEncryptedContent    ContextKey = "strip_encrypted_content"
+	ContextKeyEncryptedContentFallback ContextKey = "encrypted_content_fallback"
+	ContextKeyOpenAISessionTenant      ContextKey = "openai_session_tenant"
+	ContextKeyOpenAISessionSeed        ContextKey = "openai_session_seed"
+	ContextKeyOpenAISessionSalted      ContextKey = "openai_session_salted"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"
@@ -106,3 +106,8 @@ const (
 	// ContextKeyTokenAuditSucceeded disambiguates token responses that exceed the audit buffer.
 	ContextKeyTokenAuditSucceeded ContextKey = "token_audit_succeeded"
 )
+
+// ServerShutdownContextKey holds the independent server lifetime context in
+// http.Server.BaseContext so detached work and queued waiters can stop promptly
+// on SIGTERM/SIGINT without waiting for request timeouts.
+type ServerShutdownContextKey struct{}

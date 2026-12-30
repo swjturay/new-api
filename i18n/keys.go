@@ -19,10 +19,12 @@ const (
 	MsgAuthTokenGroupDeprecated   = "auth.token_group_deprecated"
 	MsgAuthChannelSelectForbidden = "auth.channel_select_forbidden"
 
-	MsgRateLimitReached           = "rate_limit.reached"
-	MsgUserConcurrencyExceeded    = "rate_limit.user_concurrency_exceeded"
-	MsgUserConcurrencyUnavailable = "rate_limit.user_concurrency_unavailable"
-	MsgRateLimitTotalReached      = "rate_limit.total_reached"
+	MsgRateLimitReached            = "rate_limit.reached"
+	MsgUserConcurrencyExceeded     = "rate_limit.user_concurrency_exceeded"
+	MsgUserConcurrencyQueueTimeout = "rate_limit.user_concurrency_queue_timeout"
+	MsgUserConcurrencyUnavailable  = "rate_limit.user_concurrency_unavailable"
+	MsgServerShuttingDown          = "common.server_shutting_down"
+	MsgRateLimitTotalReached       = "rate_limit.total_reached"
 
 	MsgDistributorInvalidRequest               = "distributor.invalid_request"
 	MsgDistributorInvalidChannelId             = "distributor.invalid_channel_id"

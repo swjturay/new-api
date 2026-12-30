@@ -36,6 +36,10 @@ func InitOptionMap() {
 
 	common.OptionMap["DefaultUserMaxConcurrency"] = "0"
 	setting.DefaultUserMaxConcurrency.Store(0)
+	common.OptionMap["UserConcurrencyQueueTimeoutSeconds"] = "0"
+	setting.UserConcurrencyQueueTimeoutSeconds.Store(0)
+	common.OptionMap["UserConcurrencyMaxQueueSize"] = "0"
+	setting.UserConcurrencyMaxQueueSize.Store(0)
 	common.OptionMap[setting.RegisterSubscriptionPlansOption] = "[]"
 	setting.SetDefaultRegisterSubscriptionPlanIDs(nil)
 	common.OptionMap["DepartmentOptions"] = setting.DefaultDepartmentOptions
@@ -248,6 +252,18 @@ func validateOptionValue(key string, value string) error {
 			return common.NewMessage("Invalid parameters")
 		}
 	}
+	if key == "UserConcurrencyQueueTimeoutSeconds" {
+		seconds, err := strconv.Atoi(value)
+		if err != nil || seconds < 0 || seconds > setting.MaxUserConcurrencyQueueTimeoutSeconds {
+			return common.NewMessage("Invalid parameters")
+		}
+	}
+	if key == "UserConcurrencyMaxQueueSize" {
+		size, err := strconv.Atoi(value)
+		if err != nil || size < 0 || size > setting.MaxUserConcurrencyMaxQueueSize {
+			return common.NewMessage("Invalid parameters")
+		}
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -300,7 +316,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == "DefaultUserMaxConcurrency" || key == "DepartmentOptions" || key == setting.RegisterSubscriptionPlansOption {
+	if key == "DefaultUserMaxConcurrency" || key == "UserConcurrencyQueueTimeoutSeconds" || key == "UserConcurrencyMaxQueueSize" || key == "DepartmentOptions" || key == setting.RegisterSubscriptionPlansOption {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -581,6 +597,18 @@ func updateOptionMap(key string, value string) (err error) {
 			return common.NewMessage("Invalid parameters")
 		}
 		setting.DefaultUserMaxConcurrency.Store(int64(limit))
+	case "UserConcurrencyQueueTimeoutSeconds":
+		seconds, err := strconv.Atoi(value)
+		if err != nil || seconds < 0 || seconds > setting.MaxUserConcurrencyQueueTimeoutSeconds {
+			return common.NewMessage("Invalid parameters")
+		}
+		setting.UserConcurrencyQueueTimeoutSeconds.Store(int64(seconds))
+	case "UserConcurrencyMaxQueueSize":
+		size, err := strconv.Atoi(value)
+		if err != nil || size < 0 || size > setting.MaxUserConcurrencyMaxQueueSize {
+			return common.NewMessage("Invalid parameters")
+		}
+		setting.UserConcurrencyMaxQueueSize.Store(int64(size))
 	case "SMTPPort":
 		intValue, _ := strconv.Atoi(value)
 		common.SMTPPort = intValue

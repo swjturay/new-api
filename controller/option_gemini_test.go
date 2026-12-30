@@ -46,12 +46,16 @@ func TestUpdateOptionRejectsInvalidGeminiSafetyThreshold(t *testing.T) {
 func TestDepartmentAndConcurrencyOptions(t *testing.T) {
 	_, identity := setupSecurityEnrollmentTest(t)
 	previous := setting.DefaultUserMaxConcurrency.Load()
+	previousQueueTimeout := setting.UserConcurrencyQueueTimeoutSeconds.Load()
+	previousMaxQueue := setting.UserConcurrencyMaxQueueSize.Load()
 	common.OptionMapRWMutex.Lock()
 	originalMap := common.OptionMap
 	common.OptionMap = maps.Clone(originalMap)
 	common.OptionMapRWMutex.Unlock()
 	t.Cleanup(func() {
 		setting.DefaultUserMaxConcurrency.Store(previous)
+		setting.UserConcurrencyQueueTimeoutSeconds.Store(previousQueueTimeout)
+		setting.UserConcurrencyMaxQueueSize.Store(previousMaxQueue)
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = originalMap
 		common.OptionMapRWMutex.Unlock()
@@ -65,11 +69,15 @@ func TestDepartmentAndConcurrencyOptions(t *testing.T) {
 	}{
 		{"DepartmentOptions", `[" 研发 ","销售","研发"]`, true}, {"DepartmentOptions", `[" "]`, false}, {"DepartmentOptions", `null`, false}, {"DepartmentOptions", `"{}"`, false},
 		{"DefaultUserMaxConcurrency", "3", true}, {"DefaultUserMaxConcurrency", "-1", false}, {"DefaultUserMaxConcurrency", "1.5", false},
+		{"UserConcurrencyQueueTimeoutSeconds", "60", true}, {"UserConcurrencyQueueTimeoutSeconds", "-1", false}, {"UserConcurrencyQueueTimeoutSeconds", "301", false},
+		{"UserConcurrencyMaxQueueSize", "12", true}, {"UserConcurrencyMaxQueueSize", "-1", false}, {"UserConcurrencyMaxQueueSize", "101", false},
 	} {
 		resp := adminUserRequest("PUT", "/api/option/", fmt.Sprintf(`{"key":%q,"value":%s}`, tc.key, tc.value), "", identity, common.RoleAdminUser, nil, UpdateOption)
 		assert.Contains(t, resp.Body.String(), fmt.Sprintf(`"success":%t`, tc.ok))
 	}
 	assert.EqualValues(t, 3, setting.DefaultUserMaxConcurrency.Load())
+	assert.EqualValues(t, 60, setting.UserConcurrencyQueueTimeoutSeconds.Load())
+	assert.EqualValues(t, 12, setting.UserConcurrencyMaxQueueSize.Load())
 	var option model.Option
 	require.NoError(t, model.DB.Where(&model.Option{Key: "DepartmentOptions"}).First(&option).Error)
 	assert.JSONEq(t, `["研发","销售"]`, option.Value)
